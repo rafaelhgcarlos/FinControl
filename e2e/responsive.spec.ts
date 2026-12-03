@@ -13,6 +13,16 @@ test("launcher, cancelamento, responsividade e dark mode", async ({ page }, test
   await expect(page.getByRole("heading", { name: "Atenção agora" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Análises do período" })).toBeVisible();
 
+  await summary.getByRole("button", { name: "Ocultar saldo" }).click();
+  await expect(summary.getByText("••••••")).toBeVisible();
+  await summary.getByRole("button", { name: "Mostrar saldo" }).click();
+  const analyses = page.getByRole("button", { name: "Análises do período" });
+  await analyses.click();
+  await expect(analyses).toHaveAttribute("aria-expanded", "true");
+  await expect(page.getByRole("heading", { name: "Evolução financeira" })).toBeVisible();
+  await analyses.click();
+  await expect(analyses).toHaveAttribute("aria-expanded", "false");
+
   await openGlobalLauncher(page, mobile);
   const dialog = page.getByRole("dialog", { name: "Novo lancamento" });
   await expect(dialog.getByRole("button", { name: /Despesa/ })).toBeFocused();

@@ -1,25 +1,46 @@
-import { ArrowRight, CheckCircle2, ShieldCheck, Smartphone } from "lucide-react";
+import { ArrowDownLeft, ArrowRight, CalendarDays, CreditCard, Landmark } from "lucide-react";
 import { Link } from "react-router-dom";
+import { BalancePanel } from "../components/BalancePanel";
+import { Brand } from "../components/Brand";
 import { Button } from "../components/Button";
 
 export function LandingPage() {
   return (
-    <main className="min-h-screen bg-white text-slate-950 dark:bg-slate-950 dark:text-white">
-      <nav className="mx-auto flex max-w-7xl items-center justify-between px-4 py-5 sm:px-6 lg:px-8">
-        <Link to="/" className="flex items-center gap-2 text-lg font-bold"><span className="flex h-9 w-9 items-center justify-center rounded-md bg-emerald-600 text-white">F</span>FinControl</Link>
-        <div className="flex items-center gap-2"><Link to="/login" className="px-3 py-2 text-sm font-medium text-slate-600 hover:text-slate-950 dark:text-slate-300 dark:hover:text-white">Entrar</Link><Link to="/register"><Button>Começar agora <ArrowRight className="h-4 w-4" aria-hidden="true" /></Button></Link></div>
+    <main className="min-h-screen bg-canvas text-foreground">
+      <nav aria-label="Acesso" className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-4 py-5 sm:px-8">
+        <Link to="/"><Brand /></Link>
+        <div className="flex items-center gap-2 sm:gap-4">
+          <Button asChild variant="ghost"><Link to="/login">Entrar</Link></Button>
+          <Button asChild><Link to="/register">Criar conta</Link></Button>
+        </div>
       </nav>
-      <section className="border-y border-slate-200 bg-slate-50 dark:border-slate-800 dark:bg-slate-900/40">
-        <div className="mx-auto grid max-w-7xl gap-12 px-4 py-20 sm:px-6 lg:grid-cols-[1.1fr_0.9fr] lg:px-8 lg:py-28">
-          <div className="max-w-2xl self-center"><p className="mb-4 text-sm font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-400">Sua vida financeira, no controle</p><h1 className="text-4xl font-bold tracking-tight sm:text-6xl">Decisões mais claras começam com um bom panorama.</h1><p className="mt-6 max-w-xl text-lg leading-8 text-slate-600 dark:text-slate-300">Organize contas, cartões, metas e gastos em um só lugar, com privacidade e uma experiência feita para a rotina brasileira.</p><div className="mt-8 flex flex-wrap gap-3"><Link to="/register"><Button className="min-h-12 px-5">Criar minha conta <ArrowRight className="h-4 w-4" aria-hidden="true" /></Button></Link><Link to="/login"><Button variant="secondary" className="min-h-12 px-5">Já tenho uma conta</Button></Link></div></div>
-          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-1 lg:content-center"><Feature icon={ShieldCheck} title="Privacidade por padrão" text="Seus dados ficam vinculados à sua conta e protegidos pelas regras do Firebase." /><Feature icon={Smartphone} title="Feito para a rotina" text="Acompanhe suas finanças no celular, tablet ou computador." /><Feature icon={CheckCircle2} title="Valores confiáveis" text="Operações financeiras são tratadas em centavos inteiros, sem arredondamentos inesperados." /></div>
+      <section className="landing-hero">
+        <div className="mx-auto grid max-w-7xl items-center gap-12 px-5 py-14 sm:px-8 lg:grid-cols-[1.05fr_1fr] lg:gap-20 lg:py-24">
+          <div>
+            <h1 className="max-w-xl text-[clamp(2.75rem,6.4vw,5.75rem)] font-semibold leading-[1.02] tracking-[-0.075em]">Sua vida financeira <span className="text-accent">em um só lugar.</span></h1>
+            <p className="mt-6 max-w-md text-base leading-relaxed text-white/75 sm:text-lg">Acompanhe suas contas, organize faturas e veja o que vence antes do próximo pagamento.</p>
+            <Button asChild className="mt-8"><Link to="/register">Começar agora <ArrowRight size={17} aria-hidden="true" /></Link></Button>
+          </div>
+          <figure className="mx-auto w-full max-w-md rounded-[1.75rem] border border-white/15 bg-white/[0.07] p-3 shadow-overlay sm:p-5">
+            <figcaption className="mb-3 flex items-center justify-between px-1 text-sm font-semibold">Visão geral <span className="text-xs font-normal text-white/65">Dados de exemplo</span></figcaption>
+            <BalancePanel label="Saldo em contas" amount={468050} detail="2 contas ativas" />
+            <div className="mt-3 rounded-surface bg-surface p-5 text-foreground">
+              <h2 className="mb-2 text-sm font-bold">Movimentações</h2>
+              {[
+                { label: "Salário", value: "+ R$ 3.200,00", Icon: ArrowDownLeft },
+                { label: "Fatura do cartão", value: "− R$ 740,00", Icon: CreditCard },
+              ].map(({ label, value, Icon }) => <div key={label} className="flex items-center gap-3 border-t border-border py-3 text-sm first-of-type:border-0"><Icon className="text-muted-foreground" size={17} aria-hidden="true" /><span>{label}</span><strong className="ml-auto tabular-nums">{value}</strong></div>)}
+            </div>
+          </figure>
         </div>
       </section>
-      <footer className="mx-auto max-w-7xl px-4 py-6 text-sm text-slate-500 sm:px-6 lg:px-8">FinControl · Controle financeiro pessoal em BRL</footer>
+      <section aria-label="Recursos" className="mx-auto grid max-w-7xl gap-6 px-5 py-10 sm:px-8 md:grid-cols-3">
+        {[
+          { Icon: Landmark, title: "Contas e saldos", text: "Consulte suas contas e registre entradas, saídas e transferências." },
+          { Icon: CreditCard, title: "Cartões e faturas", text: "Acompanhe compras parceladas e o vencimento de cada cartão." },
+          { Icon: CalendarDays, title: "Calendário financeiro", text: "Veja os compromissos e as recorrências de cada mês." },
+        ].map(({ Icon, title, text }) => <div key={title} className="border-t border-border pt-5"><Icon size={22} className="mb-4 text-success" aria-hidden="true" /><h2 className="font-bold">{title}</h2><p className="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">{text}</p></div>)}
+      </section>
     </main>
   );
-}
-
-function Feature({ icon: Icon, title, text }: { icon: typeof ShieldCheck; title: string; text: string }) {
-  return <div className="flex gap-3 rounded-lg border border-slate-200 bg-white p-4 dark:border-slate-800 dark:bg-slate-900"><Icon className="mt-0.5 h-5 w-5 shrink-0 text-emerald-600" aria-hidden="true" /><div><h2 className="font-semibold">{title}</h2><p className="mt-1 text-sm leading-6 text-slate-600 dark:text-slate-400">{text}</p></div></div>;
 }

@@ -6,7 +6,7 @@ import type { DashboardPeriod, PeriodPreset } from "../services/analyticsService
 const presets: Array<{ value: PeriodPreset; label: string }> = [
   { value: "today", label: "Hoje" },
   { value: "week", label: "Semana" },
-  { value: "month", label: "Mes" },
+  { value: "month", label: "Mês" },
   { value: "year", label: "Ano" },
   { value: "custom", label: "Personalizado" },
 ];
@@ -20,11 +20,12 @@ type PeriodFilterProps = {
 export function PeriodFilter({ onCustomChange, onPresetChange, period }: PeriodFilterProps) {
   return (
     <div className="flex w-full flex-col gap-3 lg:w-auto">
-      <div className="scrollbar-none flex w-full gap-1 overflow-x-auto rounded-lg border border-slate-200 bg-white p-1 shadow-sm dark:border-slate-700 dark:bg-slate-900 sm:w-auto">
+      <div className="scrollbar-none flex w-full gap-1 overflow-x-auto rounded-control border border-border bg-surface p-1 sm:w-auto">
         {presets.map((preset) => (
           <Button
             key={preset.value}
-            className={`min-h-9 shrink-0 border-0 px-3 shadow-none ${period.preset === preset.value ? "" : "bg-transparent"}`}
+            aria-pressed={period.preset === preset.value}
+            className={`min-h-11 shrink-0 border-0 px-3 shadow-none ${period.preset === preset.value ? "" : "bg-transparent"}`}
             onClick={() => onPresetChange(preset.value)}
             variant={period.preset === preset.value ? "primary" : "ghost"}
           >

@@ -6,6 +6,7 @@ export default {
   theme: {
     extend: {
       colors: {
+        accent: "hsl(var(--fc-accent) / <alpha-value>)",
         canvas: "hsl(var(--fc-canvas) / <alpha-value>)",
         surface: "hsl(var(--fc-surface) / <alpha-value>)",
         "surface-subtle": "hsl(var(--fc-surface-subtle) / <alpha-value>)",
@@ -20,7 +21,7 @@ export default {
         info: "hsl(var(--fc-info) / <alpha-value>)",
       },
       fontFamily: {
-        sans: ["Inter", "ui-sans-serif", "system-ui", "sans-serif"],
+        sans: ["Manrope Variable", "ui-sans-serif", "system-ui", "sans-serif"],
       },
       borderRadius: { control: "var(--fc-radius-control)", surface: "var(--fc-radius-surface)" },
       boxShadow: { surface: "var(--fc-shadow-surface)", overlay: "var(--fc-shadow-overlay)" },

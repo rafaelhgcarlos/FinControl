@@ -4,7 +4,7 @@ export type ButtonVariant = "primary" | "secondary" | "ghost" | "danger";
 
 const variants: Record<ButtonVariant, string> = {
   primary:
-    "bg-primary text-primary-foreground shadow-sm hover:bg-primary/90 active:bg-primary/80 disabled:bg-primary/45",
+    "border border-black/10 bg-accent text-[#172820] shadow-sm hover:bg-accent/85 active:bg-accent/75 disabled:opacity-50",
   secondary:
     "border border-border bg-surface text-foreground shadow-sm hover:bg-surface-subtle active:bg-border/50 disabled:text-muted-foreground",
   ghost:
@@ -14,7 +14,7 @@ const variants: Record<ButtonVariant, string> = {
 };
 
 const base =
-  "inline-flex min-h-11 items-center justify-center gap-2 rounded-control px-4 py-2 text-sm font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-primary focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-70 sm:min-h-10";
+  "inline-flex min-h-11 items-center justify-center gap-2 rounded-control px-4 py-2 text-sm font-semibold transition-colors focus-visible:ring-2 focus-visible:ring-success focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-70 sm:min-h-10";
 
 export function buttonClassName(variant: ButtonVariant = "primary", className?: string) {
   return cn(base, variants[variant], className);

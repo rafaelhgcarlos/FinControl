@@ -1,6 +1,6 @@
 # Design System do FinControl
 
-O FinControl usa um design system leve, construído com Tailwind, variáveis CSS e Lucide. A fonte dos tokens está em `src/styles/tokens.css`; o mapeamento para utilitários está em `tailwind.config.ts`.
+O FinControl usa um design system leve, construído com Tailwind, variáveis CSS, ícones Lucide e Radix Accordion. A fonte variável Manrope é servida localmente pelo Fontsource. O verde profundo identifica a navegação e o painel de saldo. O verde-lima destaca a ação principal com texto escuro. Valores usam algarismos tabulares. A fonte dos tokens está em `src/styles/tokens.css`; o mapeamento para utilitários está em `tailwind.config.ts`.
 
 ## Princípios
 

@@ -1,22 +1,20 @@
-import { ShieldCheck, WalletCards } from "lucide-react";
+import { ShieldCheck } from "lucide-react";
 import { Link, NavLink } from "react-router-dom";
 import { useAdmin } from "../contexts/AdminContext";
+import { Brand } from "./Brand";
 import { navigationGroups } from "./navigation";
 
 export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNavigate?: () => void }) {
   const { isAdmin } = useAdmin();
   return (
-    <aside className={`${mobile ? "flex" : "sticky top-0 hidden lg:flex"} h-screen w-full flex-col border-r border-slate-200/80 bg-white px-4 py-5 dark:border-slate-800/80 dark:bg-[#10151c] lg:w-[17rem] lg:shrink-0`}>
+    <aside className={`${mobile ? "flex" : "sticky top-0 hidden lg:flex"} h-dvh w-full flex-col bg-[#142421] px-4 py-5 text-white lg:w-[15rem] lg:shrink-0`}>
       <Link to="/app" onClick={onNavigate} className="mb-7 flex items-center gap-3 px-2 text-lg font-bold">
-        <span className="flex h-10 w-10 items-center justify-center rounded-lg bg-emerald-600 text-white shadow-sm shadow-emerald-600/20">
-          <WalletCards className="h-5 w-5" aria-hidden="true" />
-        </span>
-        <span><span className="text-slate-950 dark:text-white">Fin</span><span className="text-emerald-600 dark:text-emerald-400">Control</span></span>
+        <Brand />
       </Link>
       <nav aria-label="Navegação principal" className="scrollbar-none min-h-0 flex-1 space-y-4 overflow-y-auto">
         {navigationGroups.map((group) => (
           <div key={group.label}>
-            <p className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-wider text-slate-400 dark:text-slate-500">{group.label}</p>
+            <p className="mb-1 px-3 text-[10px] font-semibold uppercase tracking-wider text-[#9dafaa]">{group.label}</p>
             <div className="space-y-0.5">
               {group.items.map(({ icon: Icon, label, to }) => (
                 <NavLink
@@ -27,8 +25,8 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
                   className={({ isActive }) =>
                     `group flex min-h-10 items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors ${
                       isActive
-                        ? "bg-slate-950 text-white shadow-sm dark:bg-emerald-500 dark:text-emerald-950"
-                        : "text-slate-600 hover:bg-slate-100 hover:text-slate-950 dark:text-slate-400 dark:hover:bg-slate-800/80 dark:hover:text-white"
+                        ? "bg-accent text-[#15251e]"
+                        : "text-[#d1dfd9] hover:bg-white/10 hover:text-white"
                     }`
                   }
                 >
@@ -40,11 +38,7 @@ export function Sidebar({ mobile = false, onNavigate }: { mobile?: boolean; onNa
           </div>
         ))}
       </nav>
-      {isAdmin ? <NavLink to="/admin" onClick={onNavigate} className="mt-3 flex min-h-10 items-center gap-3 rounded-lg px-3 text-sm font-medium text-slate-600 hover:bg-slate-100 dark:text-slate-400 dark:hover:bg-slate-800"><ShieldCheck className="h-[18px] w-[18px]" />Administracao</NavLink> : null}
-      <div className="mt-4 rounded-lg bg-slate-50 px-3 py-3 dark:bg-slate-900/80">
-        <p className="text-xs font-medium text-slate-700 dark:text-slate-300">Organize hoje</p>
-        <p className="mt-1 text-xs leading-5 text-slate-500 dark:text-slate-500">Decisoes melhores com seus numeros em ordem.</p>
-      </div>
+      {isAdmin ? <NavLink to="/admin" onClick={onNavigate} className="mt-3 flex min-h-10 items-center gap-3 rounded-lg px-3 text-sm font-medium text-white/80 hover:bg-white/10"><ShieldCheck className="h-[18px] w-[18px]" />Administracao</NavLink> : null}
     </aside>
   );
 }

@@ -53,11 +53,11 @@ export function AppShell() {
   }
 
   return (
-    <div className="min-h-screen bg-[#f4f6f8] text-slate-950 dark:bg-[#0b0f14] dark:text-slate-50">
+    <div className="min-h-screen bg-canvas text-foreground">
       <div className="flex min-h-screen w-full">
         <Sidebar />
         <main className="flex min-w-0 flex-1 flex-col pb-[calc(6rem+env(safe-area-inset-bottom))] lg:pb-0">
-          <header className="sticky top-0 z-30 border-b border-slate-200/80 bg-white/90 backdrop-blur-xl dark:border-slate-800/80 dark:bg-[#0b0f14]/90">
+          <header className="sticky top-0 z-30 border-b border-border bg-surface/95 backdrop-blur-xl">
             <div className="flex min-h-[4.25rem] items-center justify-between gap-3 px-4 sm:px-6 lg:px-8 xl:px-10">
               <div className="flex min-w-0 items-center gap-3">
                 <button
@@ -70,7 +70,6 @@ export function AppShell() {
                   <Menu className="h-5 w-5" aria-hidden="true" />
                 </button>
                 <div className="min-w-0">
-                  <p className="hidden text-xs font-medium text-slate-500 sm:block dark:text-slate-400">Seu espaco financeiro</p>
                   <h1 className="truncate text-base font-semibold sm:text-lg">{title}</h1>
                 </div>
               </div>
@@ -105,7 +104,7 @@ export function AppShell() {
           <div className="relative h-full w-[min(88vw,20rem)] shadow-2xl">
             <button
               aria-label="Fechar navegacao"
-              className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-lg text-slate-500 hover:bg-slate-100 dark:hover:bg-slate-800"
+              className="absolute right-3 top-3 z-10 flex h-9 w-9 items-center justify-center rounded-lg text-white hover:bg-white/10"
               onClick={() => setNavigationOpen(false)}
               title="Fechar navegacao"
               type="button"

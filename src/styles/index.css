@@ -37,7 +37,7 @@
   }
 
   :focus-visible {
-    @apply outline-none ring-2 ring-primary ring-offset-2 ring-offset-surface;
+    @apply outline-none ring-2 ring-success ring-offset-2 ring-offset-surface;
   }
 }
 
@@ -52,5 +52,44 @@
 
   .scrollbar-none::-webkit-scrollbar {
     display: none;
+  }
+}
+
+@layer components {
+  .brand-mark {
+    @apply inline-grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent text-[#172820];
+  }
+
+  .balance-panel {
+    @apply relative isolate min-w-0 overflow-hidden rounded-surface bg-[#193c32] p-5 text-white sm:p-6;
+    background-image: linear-gradient(110deg, #142b26, #204a3e);
+  }
+
+  .balance-panel::before {
+    content: "";
+    position: absolute;
+    inset: -40% -20% -40% 38%;
+    pointer-events: none;
+    transform: rotate(-18deg);
+    background: repeating-radial-gradient(ellipse at 105% 65%, transparent 0 8px, rgb(200 241 117 / 0.22) 8.5px 9.5px, transparent 10px 13px);
+    mask-image: linear-gradient(90deg, transparent, black 65%);
+  }
+
+  .balance-toggle {
+    @apply inline-grid h-11 w-11 shrink-0 place-items-center rounded-full border border-white/25 bg-black/15 text-white transition-colors hover:bg-white/15;
+  }
+
+  .balance-amount {
+    @apply break-words font-semibold leading-tight tracking-[-0.055em] tabular-nums;
+    font-size: clamp(1.8rem, 2.8vw, 3.4rem);
+  }
+
+  .landing-hero {
+    @apply border-y border-[#324940] bg-[#142421] text-white;
+    background-image: radial-gradient(ellipse at 82% 35%, #2c493d, transparent 56%);
+  }
+
+  .auth-canvas {
+    background: radial-gradient(ellipse at 50% 0%, hsl(var(--fc-accent) / 0.18), transparent 64%), hsl(var(--fc-canvas));
   }
 }

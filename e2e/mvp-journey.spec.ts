@@ -6,7 +6,7 @@ test.setTimeout(120_000);
 test("jornada financeira integrada, isolada e descartavel", async ({ page, context }, testInfo) => {
   test.skip(testInfo.project.name !== "desktop-chromium", "A jornada completa roda uma vez no desktop.");
   await registerDisposableUser(page, "desktop");
-  await expect(page.getByRole("heading", { name: "Ola, Usuario" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Olá, Usuario" })).toBeVisible();
 
   await page.goto("/app/accounts");
   await expect(page.getByText("Nenhuma conta cadastrada")).toBeVisible();

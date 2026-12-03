@@ -1,4 +1,4 @@
-import { AlertCircle, ArrowDownRight, ArrowUpRight, CreditCard, Landmark, Plus, ReceiptText, Sparkles, Target } from "lucide-react";
+import { AlertCircle, ArrowDownRight, ArrowUpRight, CreditCard, Landmark, ChevronDown, ReceiptText, Sparkles, Target } from "lucide-react";
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { Badge } from "../components/Badge";
@@ -9,7 +9,8 @@ import { CategorySpendingChart, IncomeExpenseChart, TrendLineChart } from "../co
 import { DashboardSkeleton } from "../components/ui/Skeleton";
 import { PageHeader } from "../components/PageHeader";
 import { PeriodFilter } from "../components/PeriodFilter";
-import { StatCard } from "../components/StatCard";
+import * as Accordion from "@radix-ui/react-accordion";
+import { BalancePanel } from "../components/BalancePanel";
 import { useAuth } from "../contexts/AuthContext";
 import { ThemeSwitcher } from "../features/preferences/components/ThemeSwitcher";
 import { getDefaultDashboardPeriod, getFinancialAnalytics, resolvePeriod, type DashboardPeriod, type FinancialAnalytics, type PeriodPreset } from "../services/analyticsService";
@@ -50,7 +51,6 @@ export function DashboardPage() {
   }
 
   const stats = analytics ? [
-    { label: "Patrimônio disponível", value: formatCurrencyFromCents(analytics.totalBalanceInCents), icon: Landmark, detail: `${analytics.accounts.filter((account) => account.status === "ACTIVE").length} conta(s) ativa(s)`, tone: "sky" as const },
     { label: "Receitas do período", value: formatCurrencyFromCents(analytics.incomeInCents), icon: ArrowUpRight, detail: "Entradas consideradas no período", tone: "emerald" as const },
     { label: "Despesas do período", value: formatCurrencyFromCents(analytics.expenseInCents), icon: ReceiptText, detail: analytics.topExpenseCategory ? `Maior impacto: ${analytics.topExpenseCategory.name}` : "Sem categoria dominante", tone: "rose" as const },
     { label: "Resultado do período", value: formatCurrencyFromCents(analytics.resultInCents), icon: analytics.resultInCents >= 0 ? ArrowUpRight : ArrowDownRight, detail: analytics.savingsRate === null ? "Sem receita no período" : `${analytics.savingsRate.toFixed(1)}% da receita preservada`, tone: analytics.resultInCents >= 0 ? "emerald" as const : "rose" as const },
@@ -60,28 +60,29 @@ export function DashboardPage() {
     <>
       <PageHeader
         eyebrow={`${formatDatePtBr(period.startDate)} - ${formatDatePtBr(period.endDate)}`}
-        title={profile?.displayName ? `Ola, ${profile.displayName.split(" ")[0]}` : "Visao financeira"}
-        description="Seu dinheiro em perspectiva, com os sinais que merecem atencao agora."
-        action={<div className="flex w-full flex-col gap-3 xl:w-auto xl:flex-row xl:items-start"><PeriodFilter period={period} onPresetChange={handlePresetChange} onCustomChange={handleCustomChange} /><div className="flex gap-2"><ThemeSwitcher /><Button asChild className="min-w-0 flex-1 xl:flex-none"><Link to="/app?newEntry=1"><Plus className="h-4 w-4" aria-hidden="true" />Novo lancamento</Link></Button></div></div>}
+        title={profile?.displayName ? `Olá, ${profile.displayName.split(" ")[0]}` : "Visão financeira"}
+        action={<div className="flex max-w-full flex-wrap items-start gap-2"><PeriodFilter period={period} onPresetChange={handlePresetChange} onCustomChange={handleCustomChange} /><ThemeSwitcher /></div>}
       />
       {error ? <div className="mb-4 rounded-md border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 dark:border-rose-900 dark:bg-rose-950 dark:text-rose-100">{error}</div> : null}
       {loading ? <DashboardSkeleton /> : analytics ? (
         <div className="space-y-4 sm:space-y-5">
-          <section className="grid gap-3 sm:grid-cols-2 xl:grid-cols-4" aria-label="Resumo financeiro do período">
-            {stats.map((stat) => <StatCard key={stat.label} {...stat} />)}
+          <section className="grid gap-3 xl:grid-cols-[minmax(0,1.1fr)_minmax(0,2fr)]" aria-label="Resumo financeiro do período">
+            <BalancePanel amount={analytics.totalBalanceInCents} label="Patrimônio disponível" detail="Saldo das contas ativas" />
+            <Card className="grid content-center divide-y divide-border sm:grid-cols-3 sm:divide-x sm:divide-y-0">
+              {stats.map(({ label, icon: Icon, value, detail, tone }) => (
+                <div key={label} className="flex min-w-0 items-center gap-3 py-3 first:pt-0 last:pb-0 sm:block sm:px-3 sm:py-0">
+                  <span className={`inline-grid h-9 w-9 shrink-0 place-items-center rounded-full ${tone === "rose" ? "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200" : "bg-surface-subtle text-success"}`}><Icon size={18} aria-hidden="true" /></span>
+                  <div className="min-w-0 sm:mt-3">
+                    <p className="text-xs font-medium text-muted-foreground">{label}</p>
+                    <p className="break-words text-xl font-bold tracking-tight tabular-nums">{value}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">{detail}</p>
+                  </div>
+                </div>
+              ))}
+            </Card>
           </section>
 
           <FinancialRadar analytics={analytics} />
-
-          <section aria-labelledby="dashboard-analysis-title" className="space-y-3 pt-2">
-            <div><h2 className="text-base font-semibold" id="dashboard-analysis-title">Análises do período</h2><p className="mt-1 text-sm text-slate-500">Explore tendências e a distribuição dos seus gastos.</p></div>
-            <div className="grid gap-4 xl:grid-cols-2">
-              <IncomeExpenseChart incomeInCents={analytics.incomeInCents} expenseInCents={analytics.expenseInCents} />
-              <TrendLineChart title="Evolução financeira" data={analytics.monthlyEvolution} mode="balance" />
-              <CategorySpendingChart items={analytics.categorySpending} />
-              <TrendLineChart title="Gastos no tempo" data={analytics.timeSeries} mode="expenses" />
-            </div>
-          </section>
 
           <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             <CompactList title="Contas" empty={<EmptyState action={<Button asChild><Link to="/app/accounts">Gerenciar contas</Link></Button>} className="mt-0" description="Cadastre ou reative uma conta para acompanhar seus saldos." icon={<Landmark className="h-5 w-5" />} size="compact" title="Nenhuma conta ativa" />}>
@@ -115,6 +116,23 @@ export function DashboardPage() {
               </div>
             </Card>
           </section>
+          <Accordion.Root type="single" collapsible>
+            <Accordion.Item value="analises" className="rounded-surface border border-border bg-surface shadow-surface">
+              <Accordion.Header asChild>
+                <h2><Accordion.Trigger className="group flex w-full items-center justify-between gap-4 rounded-surface p-5 text-left font-bold">
+                  Análises do período <ChevronDown size={18} className="motion-safe:transition-transform group-data-[state=open]:rotate-180" aria-hidden="true" />
+                </Accordion.Trigger></h2>
+              </Accordion.Header>
+              <Accordion.Content className="px-3 pb-3">
+                <div className="grid gap-4 xl:grid-cols-2">
+                  <IncomeExpenseChart incomeInCents={analytics.incomeInCents} expenseInCents={analytics.expenseInCents} />
+                  <TrendLineChart title="Evolução financeira" data={analytics.monthlyEvolution} mode="balance" />
+                  <CategorySpendingChart items={analytics.categorySpending} />
+                  <TrendLineChart title="Gastos no tempo" data={analytics.timeSeries} mode="expenses" />
+                </div>
+              </Accordion.Content>
+            </Accordion.Item>
+          </Accordion.Root>
         </div>
       ) : null}
     </>

@@ -72,6 +72,7 @@ test("novo usuário cria conta e cartão com proteção contra descarte", async 
   await expect(page.getByRole("heading", { name: "Tudo pronto para começar" })).toBeVisible();
   await page.getByRole("button", { name: "Ir para o início" }).click();
 
-  await page.goto("/app/cards");
+  await expect(page).toHaveURL(/\/app$/);
+  await page.getByRole("navigation", { name: "Navegação principal" }).getByRole("link", { name: "Cartões" }).click();
   await expect(page.getByText("Cartão onboarding")).toBeVisible();
 });

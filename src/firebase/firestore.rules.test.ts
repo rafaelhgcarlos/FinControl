@@ -2,7 +2,7 @@
  * @vitest-environment node
  */
 import { readFileSync } from "node:fs";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   assertFails,
   assertSucceeds,
@@ -22,7 +22,19 @@ import {
   Timestamp,
   updateDoc,
   where,
+  type Firestore,
 } from "firebase/firestore";
+import { changeTransactionStatus, createTransaction, deleteTransaction, updateTransaction } from "../services/transactionsService";
+import { buildRecurringOccurrenceId, processDueRecurringTransactions } from "../services/recurringTransactionsService";
+import { transactionSituation } from "../business/transactionLifecycle";
+import { rebuildMonthlySummaries } from "../services/monthlySummariesService";
+import type { Account } from "../types/account";
+import type { Category } from "../types/category";
+import type { CreditCard } from "../types/creditCard";
+import type { RecurringTransaction } from "../types/recurringTransaction";
+
+const testFirestore = vi.hoisted(() => ({ db: undefined as Firestore | undefined }));
+vi.mock("./config", () => ({ get firestore() { return testFirestore.db; } }));
 
 const projectId = "fincontrol-rules-test";
 const userA = "user-a";
@@ -49,7 +61,7 @@ afterAll(async () => {
 });
 
 function authedDb(uid: string) {
-  return testEnv.authenticatedContext(uid).firestore();
+  return testEnv.authenticatedContext(uid).firestore() as unknown as Firestore;
 }
 
 function accountData(userId = userA) {
@@ -95,6 +107,154 @@ function transactionData(userId = userA) {
     categoryId: "category-a",
   };
 }
+
+describe("ciclo de vida dos lançamentos", () => {
+  const april = new Date("2026-04-30T12:00:00-03:00");
+  const may = new Date("2026-05-02T12:00:00-03:00");
+  const june = new Date("2026-06-02T12:00:00-03:00");
+  const expense = { amountInCents: 12000, type: "EXPENSE", status: "PLANNED", accountId: "account-a", categoryId: "category-a", date: april } as const;
+  const accounts = ["account-a", "account-reserve"].map((id) => ({
+    ...accountData(), id, createdAt: now.toDate(), updatedAt: now.toDate(), type: "CHECKING", status: "ACTIVE",
+  } satisfies Account));
+  const categories = [ { ...categoryData(), id: "category-a", createdAt: now.toDate(), updatedAt: now.toDate(), type: "EXPENSE", status: "ACTIVE" },
+    { ...categoryData(), id: "category-income", createdAt: now.toDate(), updatedAt: now.toDate(), type: "INCOME", status: "ACTIVE" } ] satisfies Category[];
+
+  function balance(db: Firestore, id = "account-a") {
+    return getDoc(doc(db, "accounts", id)).then((snapshot) => snapshot.data()?.currentBalanceInCents);
+  }
+
+  function summary(db: Firestore, month: string) {
+    return getDoc(doc(db, "monthlySummaries", `${userA}_${month}`)).then((snapshot) => snapshot.data());
+  }
+
+  let db: Firestore;
+
+  beforeEach(async () => {
+    db = authedDb(userA);
+    testFirestore.db = db;
+    await Promise.all([
+      setDoc(doc(db, "accounts", "account-a"), { ...accountData(), initialBalanceInCents: 50000, currentBalanceInCents: 50000 }),
+      setDoc(doc(db, "accounts", "account-reserve"), { ...accountData(), initialBalanceInCents: 0, currentBalanceInCents: 0 }),
+      setDoc(doc(db, "categories", "category-a"), categoryData()),
+      setDoc(doc(db, "categories", "category-income"), { ...categoryData(), type: "INCOME" }),
+    ]);
+  });
+
+  it("efetiva a mesma previsão uma vez em dois clientes e usa o mês da baixa", async () => {
+    const id = await createTransaction(userA, expense, accounts, categories);
+    const ref = doc(db, "transactions", id);
+    expect(await balance(db)).toBe(50000);
+    expect(await summary(db, "2026-04")).toBeUndefined();
+    const results = await Promise.all([
+      changeTransactionStatus(userA, id, "confirm", may, db),
+      changeTransactionStatus(userA, id, "confirm", may, authedDb(userA)),
+    ]);
+    expect(results.sort()).toEqual([false, true]);
+    expect(await balance(db)).toBe(38000);
+    expect((await getDoc(ref)).data()).toMatchObject({
+      status: "SETTLED", plannedDate: Timestamp.fromDate(april), effectiveDate: Timestamp.fromDate(may), date: Timestamp.fromDate(may),
+    });
+    expect(await summary(db, "2026-05")).toMatchObject({ expenseInCents: 12000, categorySpending: { "category-a": 12000 } });
+    await assertFails(changeTransactionStatus(userB, id, "reverse", may, authedDb(userB)));
+  }, 15000);
+
+  it("mantém receita atrasada em aberto e permite cancelar previsão sem alterar o saldo", async () => {
+    const income = { ...expense, type: "INCOME", categoryId: "category-income" } as const;
+    const id = await createTransaction(userA, income, accounts, categories);
+    const canceledId = await createTransaction(userA, expense, accounts, categories);
+    expect(transactionSituation({ ...income, plannedDate: april }, may)).toBe("OVERDUE");
+    expect(await changeTransactionStatus(userA, canceledId, "cancel", may)).toBe(true);
+    expect(await changeTransactionStatus(userA, canceledId, "confirm", may)).toBe(false);
+    expect(await balance(db)).toBe(50000);
+    await changeTransactionStatus(userA, id, "confirm", may);
+    expect(await balance(db)).toBe(62000);
+    expect(await summary(db, "2026-05")).toMatchObject({ incomeInCents: 12000, expenseInCents: 0 });
+    expect(await summary(db, "2026-04")).toBeUndefined();
+  });
+
+  it("efetiva e reverte os dois lados de uma transferência juntos", async () => {
+    const transfer = { ...expense, type: "TRANSFER", destinationAccountId: "account-reserve" } as const;
+    const id = await createTransaction(userA, transfer, accounts, categories);
+    await changeTransactionStatus(userA, id, "confirm", may);
+    expect(await Promise.all([balance(db), balance(db, "account-reserve")])).toEqual([38000, 12000]);
+    expect(await summary(db, "2026-05")).toMatchObject({ incomeInCents: 0, expenseInCents: 0 });
+    expect(await changeTransactionStatus(userA, id, "reverse")).toBe(true);
+    expect(await changeTransactionStatus(userA, id, "reverse")).toBe(false);
+    expect(await Promise.all([balance(db), balance(db, "account-reserve")])).toEqual([50000, 0]);
+  });
+
+  it("compensa a edição entre meses e a exclusão repetida", async () => {
+    const id = await createTransaction(userA, expense, accounts, categories);
+    await changeTransactionStatus(userA, id, "confirm", may);
+    await updateTransaction(id, { ...expense, status: "SETTLED", date: june, amountInCents: 10000 }, accounts, categories, userA);
+    expect(await balance(db)).toBe(40000);
+    expect(await summary(db, "2026-05")).toMatchObject({ expenseInCents: 0 });
+    expect(await summary(db, "2026-06")).toMatchObject({ expenseInCents: 10000 });
+    await deleteTransaction(id);
+    await deleteTransaction(id);
+    expect(await balance(db)).toBe(50000);
+    expect(await summary(db, "2026-06")).toMatchObject({ expenseInCents: 0 });
+  });
+
+  it("reconcilia o mês inteiro e preserva despesas quando uma receita é efetivada", async () => {
+    const expenseId = await createTransaction(userA, expense, accounts, categories);
+    const incomeId = await createTransaction(userA, { ...expense, type: "INCOME", categoryId: "category-income" }, accounts, categories);
+    await createTransaction(userA, { ...expense, date: may }, accounts, categories);
+    const lastDayOfMay = new Date("2026-06-01T02:30:00Z");
+    await changeTransactionStatus(userA, expenseId, "confirm", lastDayOfMay);
+    await changeTransactionStatus(userA, incomeId, "confirm", may);
+    const expected = { incomeInCents: 12000, expenseInCents: 12000, categorySpending: { "category-a": 12000 } };
+    expect(await summary(db, "2026-05")).toMatchObject(expected);
+    expect(await rebuildMonthlySummaries(userA, may, may)).toBe(1);
+    expect(await summary(db, "2026-05")).toMatchObject(expected);
+    expect(await summary(db, "2026-06")).toBeUndefined();
+  });
+
+  it("preserva o efeito de um legado futuro ao ler e ao tentar confirmar", async () => {
+    const future = Timestamp.fromDate(new Date("2099-04-30T12:00:00-03:00"));
+    await setDoc(doc(db, "transactions", "legacy"), { ...transactionData(), date: future });
+    await updateDoc(doc(db, "accounts", "account-a"), { currentBalanceInCents: 46710 });
+    expect(transactionSituation({ date: future.toDate() }, may)).toBe("SETTLED");
+    expect(await changeTransactionStatus(userA, "legacy", "confirm", may)).toBe(false);
+    expect(await balance(db)).toBe(46710);
+  });
+
+  it("rejeita estados e combinações de datas inválidas e isola o documento", async () => {
+    const planned = { ...transactionData(), status: "PLANNED", plannedDate: now, effectiveDate: null };
+    const ref = doc(db, "transactions", "planned");
+    await assertFails(setDoc(ref, { ...planned, status: "OVERDUE" }));
+    await assertFails(setDoc(ref, { ...planned, effectiveDate: now }));
+    await assertFails(setDoc(ref, { ...planned, status: "SETTLED" }));
+    await assertFails(setDoc(ref, { ...planned, plannedDate: Timestamp.fromDate(april) }));
+    await assertSucceeds(setDoc(ref, planned));
+    await assertFails(getDoc(doc(authedDb(userB), "transactions", "planned")));
+  });
+
+  it("reutiliza a ocorrência de conta e a compra recorrente de cartão", async () => {
+    const recurrence = {
+      amountInCents: expense.amountInCents, accountId: expense.accountId, categoryId: expense.categoryId,
+      userId: userA, id: "rent", type: "EXPENSE", status: "ACTIVE", targetType: "ACCOUNT", frequency: "MONTHLY",
+      requiresConfirmation: true, description: "Aluguel", startDate: april, nextOccurrenceDate: april, createdAt: april, updatedAt: april,
+    } satisfies RecurringTransaction;
+    const persisted = { ...recurrence, startDate: Timestamp.fromDate(april), nextOccurrenceDate: Timestamp.fromDate(april), createdAt: now, updatedAt: now };
+    await setDoc(doc(db, "recurringTransactions", recurrence.id), persisted);
+    await processDueRecurringTransactions(userA, [recurrence], categories, [], { today: may });
+    await processDueRecurringTransactions(userA, [recurrence], categories, [], { today: may });
+    const id = buildRecurringOccurrenceId(recurrence.id, april);
+    expect((await getDoc(doc(db, "transactions", id))).data()).toMatchObject({ status: "PLANNED", occurrenceKey: "2026-04-30" });
+    expect((await getDocs(query(collection(db, "transactions"), where("userId", "==", userA)))).size).toBe(1);
+    expect(await balance(db)).toBe(50000);
+
+    const card = { ...cardData(), id: "recurring-card", status: "ACTIVE", createdAt: now.toDate(), updatedAt: now.toDate() } satisfies CreditCard;
+    await setDoc(doc(db, "cards", card.id), cardData());
+    const cardRecurrence = { ...recurrence, id: "subscription", targetType: "CARD", cardId: card.id, requiresConfirmation: false } as const;
+    await setDoc(doc(db, "recurringTransactions", cardRecurrence.id), { ...persisted, id: cardRecurrence.id, targetType: "CARD", cardId: card.id, requiresConfirmation: false });
+    await processDueRecurringTransactions(userA, [cardRecurrence], categories, [card], { today: may });
+    await processDueRecurringTransactions(userA, [cardRecurrence], categories, [card], { today: may });
+    expect((await getDocs(query(collection(db, "cardPurchases"), where("userId", "==", userA)))).size).toBe(1);
+    expect(await balance(db)).toBe(50000);
+  }, 15000);
+});
 
 function cardData(userId = userA) {
   return {

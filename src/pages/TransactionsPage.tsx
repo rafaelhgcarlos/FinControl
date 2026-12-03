@@ -17,22 +17,25 @@ import { TableSkeleton } from "../components/ui/Skeleton";
 import { IconButton } from "../components/ui/IconButton";
 import { UnsavedChangesDialog } from "../components/ui/UnsavedChangesDialog";
 import { TransactionForm } from "../components/TransactionForm";
+import { TransactionStatusActions, TransactionStatusBadge } from "../components/TransactionStatusActions";
+import { transactionStatus } from "../business/transactionLifecycle";
 import { useAuth } from "../contexts/AuthContext";
 import { useToast } from "../contexts/ToastContext";
 import { useActionLock } from "../hooks/useActionLock";
 import { useFormState, useUnsavedChangesGuard } from "../hooks/useFormState";
 import { listAccounts } from "../services/accountsService";
 import { listCategories } from "../services/categoriesService";
-import { createTransaction, deleteTransaction, listTransactionsPage, updateTransaction, type TransactionInput } from "../services/transactionsService";
+import { changeTransactionStatus, createTransaction, deleteTransaction, listTransactionsPage, updateTransaction, type TransactionInput } from "../services/transactionsService";
+import { materializeDueForecasts } from "../services/recurringTransactionsService";
 import type { Account } from "../types/account";
 import type { Category } from "../types/category";
 import type { Transaction, TransactionFilters, TransactionType } from "../types/transaction";
-import { formatDatePtBr, toDateInputValue } from "../utils/date";
+import { formatDatePtBr, toSaoPauloDateKey } from "../utils/date";
 import { getFriendlyFirebaseError } from "../utils/firebaseErrors";
 import { formatCurrencyFromCents, parseCurrencyToCents } from "../utils/money";
 
 function createInitialForm(type: TransactionType = "EXPENSE"): TransactionInput {
-  const today = toDateInputValue(new Date());
+  const today = toSaoPauloDateKey(new Date());
   return {
     amountInCents: 0,
     type,
@@ -56,12 +59,13 @@ export function TransactionsPage() {
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
-  const [filters, setFilters] = useState<TransactionFilters>({ type: "ALL" });
+  const [filters, setFilters] = useState<TransactionFilters>(() => ({ type: "ALL", status: searchParams.get("status") === "PLANNED" ? "PLANNED" : undefined }));
   const [cursor, setCursor] = useState<DocumentSnapshot | null>(null);
   const [hasMore, setHasMore] = useState(false);
   const [form, setForm] = useState<TransactionInput>(() => createInitialForm(requestedTransactionType(searchParams.get("type"))));
   const [editing, setEditing] = useState<Transaction | null>(null);
-  const [isOpen, setIsOpen] = useState(searchParams.get("new") === "1");
+  const [isOpen, setIsOpen] = useState(false);
+  const [supportReady, setSupportReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const formState = useFormState(form, isOpen, isActionPending("transaction:save"));
   const closeGuard = useUnsavedChangesGuard({ busy: isActionPending("transaction:save"), dirty: formState.dirty, onClose: () => setIsOpen(false) });
@@ -72,6 +76,7 @@ export function TransactionsPage() {
   const hasActiveFilters = Boolean(
     filters.startDate
       || filters.endDate
+      || filters.status
       || (filters.type && filters.type !== "ALL")
       || filters.accountId
       || filters.categoryId
@@ -84,21 +89,21 @@ export function TransactionsPage() {
     const [nextAccounts, nextCategories] = await Promise.all([listAccounts(user.uid), listCategories(user.uid)]);
     setAccounts(nextAccounts);
     setCategories(nextCategories);
-    setForm((current) => ({
-      ...current,
-      accountId: current.accountId || nextAccounts.find((account) => account.status === "ACTIVE")?.id || "",
-      categoryId: current.categoryId || nextCategories.find((category) => category.status === "ACTIVE" && category.type === current.type)?.id || "",
-    }));
+    setSupportReady(true);
   }, [user]);
 
   const loadTransactions = useCallback(async (mode: "reset" | "append" = "reset", nextCursor: DocumentSnapshot | null = null) => {
     if (!user) return;
     setLoading(true);
-    const page = await listTransactionsPage(user.uid, filters, 25, mode === "append" ? nextCursor : null);
-    setTransactions((current) => mode === "append" ? [...current, ...page.items] : page.items);
-    setCursor(page.lastDoc);
-    setHasMore(page.hasMore);
-    setLoading(false);
+    try {
+      if (mode === "reset") await materializeDueForecasts(user.uid);
+      const page = await listTransactionsPage(user.uid, filters, 25, mode === "append" ? nextCursor : null);
+      setTransactions((current) => mode === "append" ? [...current, ...page.items] : page.items);
+      setCursor(page.lastDoc);
+      setHasMore(page.hasMore);
+    } finally {
+      setLoading(false);
+    }
   }, [filters, user]);
 
   useEffect(() => {
@@ -113,7 +118,7 @@ export function TransactionsPage() {
   }, [loadTransactions, toast]);
 
   useEffect(() => {
-    if (searchParams.get("new") === "1") {
+    if (supportReady && searchParams.get("new") === "1") {
       const type = requestedTransactionType(searchParams.get("type"));
       setEditing(null);
       setForm({
@@ -124,9 +129,10 @@ export function TransactionsPage() {
       setIsOpen(true);
       setSearchParams({}, { replace: true });
     }
-  }, [activeAccounts, categories, searchParams, setSearchParams]);
+  }, [activeAccounts, categories, searchParams, setSearchParams, supportReady]);
 
   function openCreate() {
+    if (!supportReady) return;
     const nextForm = createInitialForm();
     setEditing(null);
     setForm({
@@ -138,6 +144,8 @@ export function TransactionsPage() {
   }
 
   function openEdit(transaction: Transaction) {
+    const status = transactionStatus(transaction);
+    if (status === "CANCELED") return;
     setEditing(transaction);
     setForm({
       amountInCents: transaction.amountInCents,
@@ -146,6 +154,8 @@ export function TransactionsPage() {
       accountId: transaction.accountId,
       destinationAccountId: transaction.destinationAccountId ?? "",
       date: transaction.date,
+      plannedDate: transaction.plannedDate,
+      status,
       description: transaction.description ?? "",
     });
     setIsOpen(true);
@@ -184,6 +194,19 @@ export function TransactionsPage() {
     });
   }
 
+  async function handleStatus(transaction: Transaction, action: "confirm" | "cancel" | "reverse") {
+    if (!user) return;
+    await runAction(`transaction:status:${transaction.id}`, async () => {
+      try {
+        const changed = await changeTransactionStatus(user.uid, transaction.id, action);
+        if (changed) toast.success(action === "confirm" ? "Lançamento efetivado." : action === "cancel" ? "Previsão cancelada." : "Efetivação revertida.");
+        await loadTransactions("reset");
+      } catch (error) {
+        toast.error(getFriendlyFirebaseError(error, "Não foi possível alterar a situação do lançamento."));
+      }
+    });
+  }
+
   function setFormType(type: TransactionType) {
     setForm({
       ...form,
@@ -195,16 +218,17 @@ export function TransactionsPage() {
 
   return (
     <>
-      <PageHeader title="Transações" description="Registre receitas, despesas e transferências sem carregar todo o histórico." action={<Button disabled={isActionPending()} onClick={openCreate}><Plus className="h-4 w-4" aria-hidden="true" />Novo lançamento</Button>} />
+      <PageHeader title="Transações" description="Registre receitas, despesas e transferências sem carregar todo o histórico." action={<Button disabled={!supportReady || isActionPending()} onClick={openCreate}><Plus className="h-4 w-4" aria-hidden="true" />Novo lançamento</Button>} />
       <Card className="mb-4">
         <div className="grid gap-3 md:grid-cols-4 xl:grid-cols-7">
-          <FormField id="filter-start" label="Inicio"><Input id="filter-start" type="date" value={filters.startDate ? toDateInputValue(filters.startDate) : ""} onChange={(event) => setFilters({ ...filters, startDate: event.target.value ? new Date(`${event.target.value}T00:00:00.000Z`) : undefined })} /></FormField>
-          <FormField id="filter-end" label="Fim"><Input id="filter-end" type="date" value={filters.endDate ? toDateInputValue(filters.endDate) : ""} onChange={(event) => setFilters({ ...filters, endDate: event.target.value ? new Date(`${event.target.value}T23:59:59.999Z`) : undefined })} /></FormField>
+          <FormField id="filter-start" label="Inicio"><Input id="filter-start" type="date" value={filters.startDate ? toSaoPauloDateKey(filters.startDate) : ""} onChange={(event) => setFilters({ ...filters, startDate: event.target.value ? new Date(`${event.target.value}T00:00:00-03:00`) : undefined })} /></FormField>
+          <FormField id="filter-end" label="Fim"><Input id="filter-end" type="date" value={filters.endDate ? toSaoPauloDateKey(filters.endDate) : ""} onChange={(event) => setFilters({ ...filters, endDate: event.target.value ? new Date(`${event.target.value}T23:59:59.999-03:00`) : undefined })} /></FormField>
           <FormField id="filter-type" label="Tipo"><Select id="filter-type" value={filters.type ?? "ALL"} onChange={(event) => setFilters({ ...filters, type: event.target.value as TransactionFilters["type"] })}><option value="ALL">Todos</option><option value="INCOME">Receita</option><option value="EXPENSE">Despesa</option><option value="TRANSFER">Transferencia</option></Select></FormField>
           <FormField id="filter-account" label="Conta"><Select id="filter-account" value={filters.accountId ?? ""} onChange={(event) => setFilters({ ...filters, accountId: event.target.value || undefined })}><option value="">Todas</option>{accounts.map((account) => <option key={account.id} value={account.id}>{account.name}</option>)}</Select></FormField>
           <FormField id="filter-category" label="Categoria"><Select id="filter-category" value={filters.categoryId ?? ""} onChange={(event) => setFilters({ ...filters, categoryId: event.target.value || undefined })}><option value="">Todas</option>{categories.map((category) => <option key={category.id} value={category.id}>{category.name}</option>)}</Select></FormField>
           <FormField id="filter-min" label="Valor min."><CurrencyInput id="filter-min" value={filters.minAmountInCents === undefined ? "" : formatCurrencyFromCents(filters.minAmountInCents)} onChange={(event) => setFilters({ ...filters, minAmountInCents: parseCurrencyToCents(event.target.value) || undefined })} /></FormField>
           <FormField id="filter-search" label="Descricao"><Input id="filter-search" placeholder="Pesquisar" value={filters.search ?? ""} onChange={(event) => setFilters({ ...filters, search: event.target.value || undefined })} /></FormField>
+          <FormField id="filter-status" label="Situação"><Select id="filter-status" value={filters.status ?? ""} onChange={(event) => setFilters({ ...filters, status: (event.target.value || undefined) as TransactionFilters["status"] })}><option value="">Todas</option><option value="PLANNED">Previstos e em atraso</option><option value="SETTLED">Efetivados</option><option value="CANCELED">Cancelados</option></Select></FormField>
         </div>
       </Card>
       <Card>
@@ -212,7 +236,7 @@ export function TransactionsPage() {
           <EmptyState
             action={hasActiveFilters
               ? <Button onClick={() => setFilters({ type: "ALL" })} variant="secondary">Limpar filtros</Button>
-              : <Button disabled={isActionPending()} onClick={openCreate}><Plus className="h-4 w-4" aria-hidden="true" />Criar lançamento</Button>}
+              : <Button disabled={!supportReady || isActionPending()} onClick={openCreate}><Plus className="h-4 w-4" aria-hidden="true" />Criar lançamento</Button>}
             title={hasActiveFilters ? "Nenhum resultado" : "Nenhum lançamento"}
             description={hasActiveFilters ? "Não encontramos lançamentos com os filtros atuais." : "Registre sua primeira movimentação para começar o histórico."}
             icon={<ReceiptText className="h-6 w-6" aria-hidden="true" />}
@@ -237,12 +261,14 @@ export function TransactionsPage() {
                       <div>
                         <p className="text-lg font-semibold">{formatCurrencyFromCents(transaction.amountInCents)}</p>
                         <p className="text-xs text-slate-500">{transaction.type === "TRANSFER" ? "Sem categoria" : category?.name ?? "-"}</p>
+                        <TransactionStatusBadge transaction={transaction} />
                       </div>
                       <div className="flex gap-1">
-                        <IconButton aria-label="Editar" disabled={isActionPending()} onClick={() => openEdit(transaction)}><Edit2 aria-hidden="true" /></IconButton>
+                        {transactionStatus(transaction) !== "CANCELED" ? <IconButton aria-label="Editar" disabled={!supportReady || isActionPending()} onClick={() => openEdit(transaction)}><Edit2 aria-hidden="true" /></IconButton> : null}
                         <IconButton aria-label="Excluir" disabled={isActionPending()} onClick={() => void handleDelete(transaction)}><Trash2 aria-hidden="true" /></IconButton>
                       </div>
                     </div>
+                    <div className="mt-2"><TransactionStatusActions transaction={transaction} busy={isActionPending()} allowReverse onAction={(action) => void handleStatus(transaction, action)} /></div>
                   </div>
                 );
               })}
@@ -257,6 +283,7 @@ export function TransactionsPage() {
                     <th className="px-3 py-2">Conta</th>
                     <th className="px-3 py-2">Tipo</th>
                     <th className="px-3 py-2">Valor</th>
+                    <th className="px-3 py-2">Situação</th>
                     <th className="px-3 py-2 text-right">Acoes</th>
                   </tr>
                 </thead>
@@ -273,7 +300,14 @@ export function TransactionsPage() {
                         <td className="px-3 py-3">{transaction.type === "TRANSFER" ? `${account?.name ?? "-"} -> ${destination?.name ?? "-"}` : account?.name ?? "-"}</td>
                         <td className="px-3 py-3"><Badge variant={transaction.type === "INCOME" ? "success" : transaction.type === "EXPENSE" ? "danger" : "neutral"}>{transaction.type === "INCOME" ? "Receita" : transaction.type === "EXPENSE" ? "Despesa" : "Transferencia"}</Badge></td>
                         <td className="px-3 py-3 font-medium">{formatCurrencyFromCents(transaction.amountInCents)}</td>
-                        <td className="px-3 py-3"><div className="flex justify-end gap-2"><IconButton aria-label="Editar" disabled={isActionPending()} onClick={() => openEdit(transaction)}><Edit2 aria-hidden="true" /></IconButton><IconButton aria-label="Excluir" disabled={isActionPending()} onClick={() => void handleDelete(transaction)}><Trash2 aria-hidden="true" /></IconButton></div></td>
+                        <td className="px-3 py-3"><TransactionStatusBadge transaction={transaction} /></td>
+                        <td className="px-3 py-3">
+                          <div className="flex flex-wrap items-center justify-end gap-2">
+                            <TransactionStatusActions transaction={transaction} busy={isActionPending()} allowReverse onAction={(action) => void handleStatus(transaction, action)} />
+                            {transactionStatus(transaction) !== "CANCELED" ? <IconButton aria-label="Editar" disabled={!supportReady || isActionPending()} onClick={() => openEdit(transaction)}><Edit2 aria-hidden="true" /></IconButton> : null}
+                            <IconButton aria-label="Excluir" disabled={isActionPending()} onClick={() => void handleDelete(transaction)}><Trash2 aria-hidden="true" /></IconButton>
+                          </div>
+                        </td>
                       </tr>
                     );
                   })}
@@ -288,6 +322,7 @@ export function TransactionsPage() {
         <TransactionForm
           accounts={activeAccounts}
           categories={activeCategories}
+          editing={Boolean(editing)}
           form={form}
           formStatus={formState.status}
           onCancel={requestClose}

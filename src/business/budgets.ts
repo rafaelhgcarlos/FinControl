@@ -1,12 +1,13 @@
 import type { Budget, BudgetWithUsage } from "../types/budget";
 import type { CardPurchase } from "../types/creditCard";
 import type { Transaction } from "../types/transaction";
+import { transactionStatus } from "./transactionLifecycle";
 
 export type BudgetAlertLevel = "BELOW_50" | "AT_50" | "AT_80" | "AT_100";
 
 export function calculateBudgetUsage(budget: Budget, transactions: Transaction[], purchases: CardPurchase[]): BudgetWithUsage {
   const transactionTotal = transactions
-    .filter((item) => item.type === "EXPENSE" && item.categoryId === budget.categoryId && inPeriod(item.date, budget))
+    .filter((item) => transactionStatus(item) === "SETTLED" && item.type === "EXPENSE" && item.categoryId === budget.categoryId && inPeriod(item.date, budget))
     .reduce((total, item) => total + item.amountInCents, 0);
   const purchaseTotal = purchases
     .filter((item) => item.categoryId === budget.categoryId && inPeriod(item.purchaseDate, budget))

@@ -31,7 +31,7 @@ O MVP deve permanecer no Firebase Spark. A configuracao inicial usa Authenticati
 
 Copie `.env.example` para `.env.local` e preencha as variaveis do projeto Firebase. Quando `VITE_USE_FIREBASE_EMULATORS=true`, inicie `npm run firebase:emulators` antes de `npm run dev`. Os emuladores usam Auth em `127.0.0.1:9099` e Firestore em `127.0.0.1:8080`.
 
-Para usar o Firebase remoto, autentique o CLI com `firebase login` e publique as regras com `npm run firebase:deploy-rules`.
+Para usar o Firebase remoto, autentique o CLI com `firebase login` e publique as regras e os índices com `firebase deploy --only "firestore:rules,firestore:indexes"`. Use `firebase firestore:indexes --pretty` para verificar se os índices estão `READY` antes de abrir a tela inicial.
 
 ## Validacao completa do MVP
 

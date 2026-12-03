@@ -12,6 +12,7 @@ export type RecurringTransaction = UserScopedEntity & {
   targetType: RecurringTargetType;
   frequency: RecurringFrequency;
   status: RecurringStatus;
+  requiresConfirmation?: boolean;
   categoryId: string;
   accountId?: string;
   cardId?: string;

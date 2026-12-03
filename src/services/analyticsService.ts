@@ -8,13 +8,14 @@ import type { MonthlySummary } from "../types/monthlySummary";
 import type { Transaction } from "../types/transaction";
 import { listAccounts } from "./accountsService";
 import { listBudgetsWithUsage } from "./budgetsService";
-import { listCards, listInvoices, listPurchases } from "../features/cards";
+import { listCards, listInvoices } from "../features/cards";
+import { listPurchasesInPeriod } from "../features/cards/services/cardsQueriesService";
 import { listCategories } from "./categoriesService";
 import { listMonthlySummaries } from "./monthlySummariesService";
-import { listRecurringTransactions } from "./recurringTransactionsService";
-import { listTransactionsPage } from "./transactionsService";
+import { listRecurringTransactions, materializeDueForecasts } from "./recurringTransactionsService";
+import { listOpenTransactions, listSettledTransactionsInPeriod } from "./transactionsService";
 import { buildFinancialAlerts, type FinancialAlert } from "../business/alerts";
-import { endOfDay, endOfMonth, endOfWeek, endOfYear, monthKey, monthShortLabel, startOfDay, startOfMonth, startOfWeek, startOfYear } from "../utils/date";
+import { endOfMonth, endOfWeek, endOfYear, monthKey, monthShortLabel, startOfDay, startOfMonth, startOfWeek, startOfYear, toSaoPauloDateKey } from "../utils/date";
 
 export type PeriodPreset = "today" | "week" | "month" | "year" | "custom";
 
@@ -56,7 +57,7 @@ export type FinancialAnalytics = {
   upcomingInvoicesTotalInCents: number;
   timeSeries: ChartPoint[];
   monthlyEvolution: ChartPoint[];
-  upcomingExpenses: Transaction[];
+  openTransactions: Transaction[];
   alerts: FinancialAlert[];
   goalProgress: GoalProgress[];
 };
@@ -93,46 +94,48 @@ export function getDefaultDashboardPeriod(): DashboardPeriod {
 }
 
 export function resolvePeriod(preset: PeriodPreset, customStart?: Date, customEnd?: Date): DashboardPeriod {
-  const now = new Date();
-  if (preset === "today") return { preset, startDate: startOfDay(now), endDate: endOfDay(now) };
-  if (preset === "week") return { preset, startDate: startOfWeek(now), endDate: endOfWeek(now) };
-  if (preset === "year") return { preset, startDate: startOfYear(now), endDate: endOfYear(now) };
+  const today = new Date(`${toSaoPauloDateKey(new Date())}T12:00:00`);
+  const start = (key: string) => new Date(`${key}T00:00:00-03:00`);
+  const end = (key: string) => new Date(`${key}T23:59:59.999-03:00`);
+  const localKey = (date: Date) => `${monthKey(date)}-${String(date.getDate()).padStart(2, "0")}`;
+  if (preset === "today") return { preset, startDate: start(localKey(today)), endDate: end(localKey(today)) };
+  if (preset === "week") return { preset, startDate: start(localKey(startOfWeek(today))), endDate: end(localKey(endOfWeek(today))) };
+  if (preset === "year") return { preset, startDate: start(localKey(startOfYear(today))), endDate: end(localKey(endOfYear(today))) };
   if (preset === "custom") {
     return {
       preset,
-      startDate: customStart ? startOfDay(customStart) : startOfMonth(now),
-      endDate: customEnd ? endOfDay(customEnd) : endOfMonth(now),
+      startDate: start(customStart ? toSaoPauloDateKey(customStart) : localKey(startOfMonth(today))),
+      endDate: end(customEnd ? toSaoPauloDateKey(customEnd) : localKey(endOfMonth(today))),
     };
   }
-  return { preset: "month", startDate: startOfMonth(now), endDate: endOfMonth(now) };
+  return { preset: "month", startDate: start(localKey(startOfMonth(today))), endDate: end(localKey(endOfMonth(today))) };
 }
 
 export async function getFinancialAnalytics(userId: string, period: DashboardPeriod): Promise<FinancialAnalytics> {
-  const [accounts, categories, periodPage, budgets, goals, cards, invoices, cardPurchases, summaries, yearSummaries, recurrences] = await Promise.all([
+  let recurrences = await safeListRecurringTransactions(userId);
+  if (await materializeDueForecasts(userId, recurrences)) recurrences = await safeListRecurringTransactions(userId);
+  const year = toSaoPauloDateKey(period.endDate).slice(0, 4);
+  const [accounts, categories, transactions, budgets, goals, cards, invoices, cardPurchases, yearSummaries, openTransactions] = await Promise.all([
     listAccounts(userId),
     listCategories(userId),
-    listTransactionsPage(userId, { type: "ALL", startDate: period.startDate, endDate: period.endDate }, 100),
+    listSettledTransactionsInPeriod(userId, period.startDate, period.endDate),
     listBudgetSnapshots(userId),
     listGoalSnapshots(userId),
     listCards(userId),
     listInvoices(userId),
-    listPurchases(userId),
-    safeListMonthlySummaries(userId, monthKey(period.startDate), monthKey(period.endDate)),
-    safeListMonthlySummaries(userId, monthKey(startOfYear(period.endDate)), monthKey(endOfYear(period.endDate))),
-    safeListRecurringTransactions(userId),
+    listPurchasesInPeriod(userId, period.startDate, period.endDate),
+    safeListMonthlySummaries(userId, `${year}-01`, `${year}-12`),
+    listOpenTransactions(userId),
   ]);
 
-  const transactions = periodPage.items;
   const activeAccounts = accounts.filter((account) => account.status === "ACTIVE");
-  const summaryTotals = summarizeMonthly(summaries);
-  const incomeInCents = summaryTotals.incomeInCents || sumTransactions(transactions, "INCOME");
+  const incomeInCents = sumTransactions(transactions, "INCOME");
   const expenseTransactions = transactions.filter((transaction) => transaction.type === "EXPENSE");
-  const periodCardPurchases = cardPurchases.filter((purchase) => purchase.purchaseDate >= period.startDate && purchase.purchaseDate <= period.endDate);
-  const hasSummaries = summaries.length > 0;
-  const cardExpenseInCents = hasSummaries ? 0 : periodCardPurchases.reduce((total, purchase) => total + purchase.amountInCents, 0);
-  const expenseInCents = (summaryTotals.expenseInCents || expenseTransactions.reduce((total, transaction) => total + transaction.amountInCents, 0)) + cardExpenseInCents;
+  const cardExpenseInCents = cardPurchases.reduce((total, purchase) => total + purchase.amountInCents, 0);
+  const expenseInCents = sumTransactions(expenseTransactions, "EXPENSE") + cardExpenseInCents;
+  const expenseCount = expenseTransactions.length + cardPurchases.length;
   const resultInCents = incomeInCents - expenseInCents;
-  const categorySpending = buildCategorySpendingFromSummaries(summaryTotals.categorySpending, categories, expenseTransactions, hasSummaries ? [] : periodCardPurchases);
+  const categorySpending = buildCategorySpending(expenseTransactions, categories, cardPurchases);
   const topExpenseCategory = categorySpending[0] ?? null;
   const upcomingInvoices = buildUpcomingInvoices(invoices, cards);
   const largestExpense = expenseTransactions.reduce<Transaction | null>((largest, transaction) => !largest || transaction.amountInCents > largest.amountInCents ? transaction : largest, null);
@@ -145,7 +148,7 @@ export async function getFinancialAnalytics(userId: string, period: DashboardPer
     incomeInCents,
     expenseInCents,
     resultInCents,
-    averageExpenseInCents: expenseTransactions.length ? Math.round(expenseInCents / expenseTransactions.length) : 0,
+    averageExpenseInCents: expenseCount ? Math.round(expenseInCents / expenseCount) : 0,
     largestExpense,
     topExpenseCategory,
     savingsRate: incomeInCents > 0 ? (resultInCents / incomeInCents) * 100 : null,
@@ -153,12 +156,12 @@ export async function getFinancialAnalytics(userId: string, period: DashboardPer
     categorySpending,
     upcomingInvoices,
     upcomingInvoicesTotalInCents: upcomingInvoices.reduce((total, invoice) => total + invoice.amountInCents, 0),
-    timeSeries: buildTimeSeriesFromSummaries(summaries, transactions, period),
+    timeSeries: buildTimeSeries([
+      ...transactions,
+      ...cardPurchases.map((purchase) => ({ date: purchase.purchaseDate, amountInCents: purchase.amountInCents, type: "EXPENSE" as const })),
+    ], period),
     monthlyEvolution: buildMonthlyEvolutionFromSummaries(yearSummaries),
-    upcomingExpenses: transactions
-      .filter((transaction) => transaction.type === "EXPENSE" && transaction.date >= startOfDay(new Date()))
-      .sort((left, right) => left.date.getTime() - right.date.getTime())
-      .slice(0, 5),
+    openTransactions,
     alerts: buildFinancialAlerts({
       accounts: activeAccounts,
       budgets,
@@ -238,20 +241,6 @@ function buildCategorySpending(expenses: Transaction[], categories: Category[], 
   return Array.from(byCategory.values()).sort((left, right) => right.amountInCents - left.amountInCents);
 }
 
-function buildCategorySpendingFromSummaries(summarySpending: Record<string, number>, categories: Category[], expenses: Transaction[], cardPurchases: CardPurchase[]) {
-  if (Object.keys(summarySpending).length === 0) return buildCategorySpending(expenses, categories, cardPurchases);
-  const fromSummary = Object.entries(summarySpending).map(([categoryId, amountInCents]) => {
-    const category = categories.find((item) => item.id === categoryId);
-    return {
-      categoryId,
-      name: category?.name ?? "Sem categoria",
-      color: category?.color ?? "#64748b",
-      amountInCents,
-    };
-  });
-  return buildCategorySpending([], categories, cardPurchases).concat(fromSummary).sort((left, right) => right.amountInCents - left.amountInCents);
-}
-
 function buildUpcomingInvoices(invoices: CardInvoice[], cards: CreditCard[]) {
   const today = startOfDay(new Date());
   return invoices
@@ -272,14 +261,14 @@ function buildUpcomingInvoices(invoices: CardInvoice[], cards: CreditCard[]) {
     .slice(0, 5);
 }
 
-function buildTimeSeries(transactions: Transaction[], period: DashboardPeriod) {
+function buildTimeSeries(transactions: Pick<Transaction, "date" | "amountInCents" | "type">[], period: DashboardPeriod) {
   const points = new Map<string, ChartPoint>();
   const useMonth = period.preset === "year";
   for (const transaction of transactions) {
-    const key = useMonth
-      ? `${transaction.date.getFullYear()}-${String(transaction.date.getMonth() + 1).padStart(2, "0")}`
-      : transaction.date.toISOString().slice(0, 10);
-    const label = useMonth ? monthShortLabel(transaction.date) : transaction.date.toLocaleDateString("pt-BR", { day: "2-digit", month: "2-digit" });
+    if (transaction.type === "TRANSFER") continue;
+    const day = toSaoPauloDateKey(transaction.date);
+    const key = useMonth ? day.slice(0, 7) : day;
+    const label = useMonth ? monthShortLabel(transaction.date) : `${day.slice(8)}/${day.slice(5, 7)}`;
     const point = points.get(key) ?? { label, incomeInCents: 0, expenseInCents: 0, balanceInCents: 0 };
     if (transaction.type === "INCOME") point.incomeInCents += transaction.amountInCents;
     if (transaction.type === "EXPENSE") point.expenseInCents += transaction.amountInCents;
@@ -287,27 +276,6 @@ function buildTimeSeries(transactions: Transaction[], period: DashboardPeriod) {
     points.set(key, point);
   }
   return Array.from(points.entries()).sort(([left], [right]) => left.localeCompare(right)).map(([, point]) => point);
-}
-
-function summarizeMonthly(summaries: MonthlySummary[]) {
-  return summaries.reduce((total, summary) => {
-    total.incomeInCents += summary.incomeInCents;
-    total.expenseInCents += summary.expenseInCents;
-    Object.entries(summary.categorySpending ?? {}).forEach(([categoryId, amount]) => {
-      total.categorySpending[categoryId] = (total.categorySpending[categoryId] ?? 0) + amount;
-    });
-    return total;
-  }, { incomeInCents: 0, expenseInCents: 0, categorySpending: {} as Record<string, number> });
-}
-
-function buildTimeSeriesFromSummaries(summaries: MonthlySummary[], transactions: Transaction[], period: DashboardPeriod) {
-  if (summaries.length === 0) return buildTimeSeries(transactions, period);
-  return summaries.map((summary) => ({
-    label: summary.monthKey.slice(5),
-    incomeInCents: summary.incomeInCents,
-    expenseInCents: summary.expenseInCents,
-    balanceInCents: summary.incomeInCents - summary.expenseInCents,
-  }));
 }
 
 function buildMonthlyEvolutionFromSummaries(summaries: MonthlySummary[]) {

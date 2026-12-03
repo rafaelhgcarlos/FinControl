@@ -1,10 +1,10 @@
 import { ChevronDown } from "lucide-react";
 import { useState, type FormEvent } from "react";
-import type { TransactionInput } from "../services/transactionsService";
+import { suggestedTransactionStatus, type TransactionInput } from "../services/transactionsService";
 import type { Account } from "../types/account";
 import type { Category } from "../types/category";
 import type { TransactionType } from "../types/transaction";
-import { toDateInputValue } from "../utils/date";
+import { formatDatePtBr, toSaoPauloDateKey } from "../utils/date";
 import { formatCurrencyFromCents, parseCurrencyToCents } from "../utils/money";
 import { CurrencyInput } from "./CurrencyInput";
 import { FormField } from "./FormField";
@@ -21,6 +21,7 @@ type TransactionFormProps = {
   accounts: Account[];
   categories: Category[];
   form: TransactionInput;
+  editing?: boolean;
   formStatus?: FormStatus;
   onCancel: () => void;
   onChange: (form: TransactionInput) => void;
@@ -48,9 +49,14 @@ export function validateTransactionForm(form: TransactionInput, accounts: Accoun
   return errors;
 }
 
-export function TransactionForm({ accounts, categories, form, formStatus = "initial", onCancel, onChange, onSubmit, onTypeChange, submitting = false }: TransactionFormProps) {
+export function TransactionForm({ accounts, categories, editing = false, form, formStatus = "initial", onCancel, onChange, onSubmit, onTypeChange, submitting = false }: TransactionFormProps) {
   const [errors, setErrors] = useState<TransactionFormErrors>({});
   const [moreOptionsOpen, setMoreOptionsOpen] = useState(Boolean(form.description?.trim()));
+  const validDate = !Number.isNaN(form.date.getTime());
+  const suggestion = validDate ? suggestedTransactionStatus(form.date) : "SETTLED";
+  const status = form.status ?? suggestion;
+  const settleFutureToday = !editing && status === "SETTLED" && suggestion === "PLANNED";
+  const settledLabel = form.type === "INCOME" ? "Já recebi" : form.type === "EXPENSE" ? "Já paguei" : "Já transferi";
 
   function update(patch: Partial<TransactionInput>) {
     setErrors({});
@@ -143,17 +149,32 @@ export function TransactionForm({ accounts, categories, form, formStatus = "init
         )}
       </div>
 
-      <FormField error={errors.date} id="transaction-date" label="Data">
+      <FormField
+        error={errors.date}
+        hint={settleFutureToday ? "O lançamento será efetivado hoje." : undefined}
+        id="transaction-date"
+        label={editing && status === "SETTLED" ? "Data de efetivação" : status === "PLANNED" || settleFutureToday ? "Data prevista" : "Data"}
+      >
         <Input
           aria-describedby={errors.date ? "transaction-date-error" : undefined}
           aria-invalid={Boolean(errors.date)}
           id="transaction-date"
           required
           type="date"
-          value={toDateInputValue(form.date)}
+          value={validDate ? toSaoPauloDateKey(form.date) : ""}
           onChange={(event) => update({ date: new Date(`${event.target.value}T12:00:00.000Z`) })}
         />
       </FormField>
+      {editing ? (
+        form.plannedDate && status === "SETTLED" ? <p className="text-sm text-muted-foreground">Data prevista {formatDatePtBr(form.plannedDate)}</p> : null
+      ) : (
+        <FormField id="transaction-status" label="Situação">
+          <Select id="transaction-status" value={status} onChange={(event) => update({ status: event.target.value as TransactionInput["status"] })}>
+            <option value="SETTLED">{settledLabel}</option>
+            <option value="PLANNED">Deixar previsto</option>
+          </Select>
+        </FormField>
+      )}
 
       <div className="rounded-lg border border-slate-200 dark:border-slate-700">
         <button

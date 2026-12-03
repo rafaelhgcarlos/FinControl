@@ -64,11 +64,12 @@ service cloud.firestore {
 
     function validTransaction() {
       let required = ['userId', 'createdAt', 'updatedAt', 'amountInCents', 'date', 'type', 'accountId'];
-      let optional = ['id', 'description', 'categoryId', 'destinationAccountId', 'recurringTransactionId', 'occurrenceKey'];
+      let optional = ['id', 'description', 'categoryId', 'destinationAccountId', 'recurringTransactionId', 'occurrenceKey', 'status', 'plannedDate', 'effectiveDate'];
       return commonPrivateCreateFields(required, optional)
         && request.resource.data.amountInCents is int
         && request.resource.data.amountInCents > 0
         && request.resource.data.date is timestamp
+        && validTransactionDates()
         && request.resource.data.type in ['INCOME', 'EXPENSE', 'TRANSFER']
         && request.resource.data.accountId is string
         && (!('description' in request.resource.data) || request.resource.data.description is string || request.resource.data.description == null)
@@ -81,14 +82,27 @@ service cloud.firestore {
         && (request.resource.data.type != 'TRANSFER' || request.resource.data.destinationAccountId != request.resource.data.accountId);
     }
 
+    function validTransactionDates() {
+      let data = request.resource.data;
+      return (!data.keys().hasAny(['status', 'plannedDate', 'effectiveDate']))
+        || (data.keys().hasAll(['status', 'plannedDate', 'effectiveDate'])
+          && data.status in ['PLANNED', 'SETTLED', 'CANCELED']
+          && data.plannedDate is timestamp
+          && ((data.status == 'SETTLED' && data.effectiveDate is timestamp && data.date == data.effectiveDate)
+            || (data.status != 'SETTLED' && data.effectiveDate == null && data.date == data.plannedDate)));
+    }
+
     function validRecurringTransaction() {
       let required = ['userId', 'createdAt', 'updatedAt', 'amountInCents', 'type', 'targetType', 'frequency', 'status', 'categoryId', 'description', 'startDate', 'nextOccurrenceDate'];
-      let optional = ['id', 'accountId', 'cardId', 'endDate', 'lastProcessedDate'];
+      let optional = ['id', 'accountId', 'cardId', 'endDate', 'lastProcessedDate', 'requiresConfirmation'];
       return commonPrivateCreateFields(required, optional)
         && request.resource.data.amountInCents is int
         && request.resource.data.amountInCents > 0
         && request.resource.data.type in ['INCOME', 'EXPENSE']
         && request.resource.data.targetType in ['ACCOUNT', 'CARD']
+        && (!('requiresConfirmation' in request.resource.data)
+          || (request.resource.data.requiresConfirmation is bool
+            && (request.resource.data.targetType == 'ACCOUNT' || request.resource.data.requiresConfirmation == false)))
         && request.resource.data.frequency in ['WEEKLY', 'MONTHLY', 'YEARLY']
         && request.resource.data.status in ['ACTIVE', 'PAUSED', 'CANCELED']
         && request.resource.data.categoryId is string
@@ -101,7 +115,10 @@ service cloud.firestore {
         && (!('cardId' in request.resource.data) || request.resource.data.cardId is string || request.resource.data.cardId == null)
         && (request.resource.data.targetType != 'ACCOUNT' || accountBelongsToUser(request.resource.data.accountId))
         && (request.resource.data.targetType != 'CARD' || cardBelongsToUser(request.resource.data.cardId))
-        && categoryAcceptsTransaction(request.resource.data.categoryId, request.resource.data.type);
+        && (categoryAcceptsTransaction(request.resource.data.categoryId, request.resource.data.type)
+          || (resource != null && request.resource.data.categoryId == resource.data.categoryId
+            && request.resource.data.type == resource.data.type
+            && categoryBelongsToUser(request.resource.data.categoryId)));
     }
 
     function validMonthlySummary() {
@@ -142,6 +159,24 @@ service cloud.firestore {
       return accountAcceptsNewTransactions(request.resource.data.accountId)
         && (request.resource.data.type != 'TRANSFER' || accountAcceptsNewTransactions(request.resource.data.destinationAccountId))
         && (request.resource.data.type == 'TRANSFER' || categoryAcceptsTransaction(request.resource.data.categoryId, request.resource.data.type));
+    }
+
+    function validRecurringForecastReferences() {
+      let data = request.resource.data;
+      return data.get('status', '') == 'PLANNED' && 'recurringTransactionId' in data && data.type != 'TRANSFER'
+        && accountBelongsToUser(data.accountId)
+        && categoryBelongsToUser(data.categoryId)
+        && get(/databases/$(database)/documents/categories/$(data.categoryId)).data.type == data.type;
+    }
+
+    function keepsTransactionReferences() {
+      let data = request.resource.data;
+      let previous = resource.data;
+      return data.type == previous.type
+        && data.accountId == previous.accountId
+        && data.amountInCents == previous.amountInCents
+        && data.get('categoryId', null) == previous.get('categoryId', null)
+        && data.get('destinationAccountId', null) == previous.get('destinationAccountId', null);
     }
 
     function validCard() {
@@ -416,9 +451,17 @@ service cloud.firestore {
     }
 
     match /transactions/{documentId} {
-      allow read: if ownsExistingResource();
-      allow create: if ownsIncomingResource() && validTransaction() && validTransactionReferences();
-      allow update: if ownsExistingResource() && ownsIncomingResource() && userIdUnchanged() && validTransaction() && validTransactionReferences();
+      allow get: if signedIn() && (!exists(/databases/$(database)/documents/transactions/$(documentId)) || ownsExistingResource());
+      allow list: if ownsExistingResource();
+      allow create: if ownsIncomingResource() && validTransaction() && (validTransactionReferences() || validRecurringForecastReferences());
+      allow update: if ownsExistingResource() && ownsIncomingResource() && userIdUnchanged()
+        && validTransaction()
+        && (!('status' in resource.data) || 'status' in request.resource.data)
+        && (resource.data.get('status', '') != 'CANCELED' || request.resource.data.status == 'CANCELED')
+        && request.resource.data.get('recurringTransactionId', null) == resource.data.get('recurringTransactionId', null)
+        && request.resource.data.get('occurrenceKey', null) == resource.data.get('occurrenceKey', null)
+        && (validTransactionReferences() || (request.resource.data.get('status', '') in ['PLANNED', 'CANCELED']
+          && keepsTransactionReferences()));
       allow delete: if ownsExistingResource();
     }
 
@@ -430,7 +473,8 @@ service cloud.firestore {
     }
 
     match /monthlySummaries/{documentId} {
-      allow read: if ownsExistingResource();
+      allow get: if signedIn() && (!exists(/databases/$(database)/documents/monthlySummaries/$(documentId)) || ownsExistingResource());
+      allow list: if ownsExistingResource();
       allow create: if ownsIncomingResource() && validMonthlySummary();
       allow update: if ownsExistingResource() && ownsIncomingResource() && userIdUnchanged() && validMonthlySummary();
       allow delete: if ownsExistingResource();

@@ -1,5 +1,19 @@
 export const businessTimeZone = "America/Sao_Paulo";
 
+const businessDateFormatter = new Intl.DateTimeFormat("en-CA", {
+  day: "2-digit", month: "2-digit", year: "numeric", timeZone: businessTimeZone,
+});
+
+export function toSaoPauloDateKey(date: Date) {
+  return businessDateFormatter.format(date);
+}
+
+export function saoPauloMonthRange(year: number, monthIndex: number) {
+  const month = String(monthIndex + 1).padStart(2, "0");
+  const next = monthIndex === 11 ? `${year + 1}-01` : `${year}-${String(monthIndex + 2).padStart(2, "0")}`;
+  return { startDate: new Date(`${year}-${month}-01T00:00:00-03:00`), endDate: new Date(new Date(`${next}-01T00:00:00-03:00`).getTime() - 1) };
+}
+
 export function formatDatePtBr(date: Date) {
   return new Intl.DateTimeFormat("pt-BR", {
     dateStyle: "short",

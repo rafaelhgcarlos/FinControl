@@ -1,5 +1,5 @@
 import { Edit2, Pause, Play, RefreshCw, Repeat, XCircle } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useState, type FormEvent } from "react";
 import { Badge } from "../components/Badge";
 import { Button } from "../components/Button";
 import { Card } from "../components/Card";
@@ -33,6 +33,7 @@ const initialForm: RecurringTransactionInput = {
   amountInCents: 0,
   type: "EXPENSE",
   targetType: "ACCOUNT",
+  requiresConfirmation: true,
   frequency: "MONTHLY",
   status: "ACTIVE",
   categoryId: "",
@@ -54,7 +55,6 @@ export function RecurringTransactionsPage() {
   const [isOpen, setIsOpen] = useState(false);
   const [loading, setLoading] = useState(true);
   const [message, setMessage] = useState<string | null>(null);
-  const processedOnLoad = useRef(false);
 
   const activeAccounts = useMemo(() => accounts.filter((account) => account.status === "ACTIVE"), [accounts]);
   const activeCards = useMemo(() => cards.filter((card) => card.status === "ACTIVE"), [cards]);
@@ -69,16 +69,9 @@ export function RecurringTransactionsPage() {
       listCategories(user.uid),
       listCards(user.uid),
     ]);
-    let loadedRecurrences = nextRecurrences;
-    if (!processedOnLoad.current) {
-      processedOnLoad.current = true;
-      const processed = await processDueRecurringTransactions(user.uid, nextRecurrences, nextAccounts, nextCategories, nextCards);
-      if (processed > 0) {
-        loadedRecurrences = await listRecurringTransactions(user.uid);
-        setMessage(`${processed} ocorrencia(s) recorrente(s) processada(s).`);
-      }
-    }
-    setRecurrences(loadedRecurrences);
+    const processed = await processDueRecurringTransactions(user.uid, nextRecurrences, nextCategories, nextCards);
+    setRecurrences(processed > 0 ? await listRecurringTransactions(user.uid) : nextRecurrences);
+    if (processed > 0) setMessage(`${processed} ocorrência(s) recorrente(s) processada(s).`);
     setAccounts(nextAccounts);
     setCategories(nextCategories);
     setCards(nextCards);
@@ -110,6 +103,7 @@ export function RecurringTransactionsPage() {
       amountInCents: recurrence.amountInCents,
       type: recurrence.type,
       targetType: recurrence.targetType,
+      requiresConfirmation: recurrence.requiresConfirmation ?? false,
       frequency: recurrence.frequency,
       status: recurrence.status,
       categoryId: recurrence.categoryId,
@@ -159,7 +153,7 @@ export function RecurringTransactionsPage() {
     if (!user) return;
     await runAction("recurring:process", async () => {
       try {
-        const processed = await processDueRecurringTransactions(user.uid, recurrences, accounts, categories, cards);
+        const processed = await processDueRecurringTransactions(user.uid, recurrences, categories, cards);
         setMessage(processed > 0 ? `${processed} ocorrencia(s) processada(s).` : "Nenhuma recorrencia vencida.");
         await loadData();
       } catch (error) {
@@ -228,6 +222,14 @@ export function RecurringTransactionsPage() {
             <FormField id="recurring-start" label="Inicio"><Input id="recurring-start" type="date" required value={toDateInputValue(form.startDate)} onChange={(event) => setForm({ ...form, startDate: new Date(`${event.target.value}T12:00:00.000-03:00`), nextOccurrenceDate: new Date(`${event.target.value}T12:00:00.000-03:00`) })} /></FormField>
             <FormField id="recurring-end" label="Fim opcional"><Input id="recurring-end" type="date" value={form.endDate ? toDateInputValue(form.endDate) : ""} onChange={(event) => setForm({ ...form, endDate: event.target.value ? new Date(`${event.target.value}T12:00:00.000-03:00`) : undefined })} /></FormField>
           </div>
+          {form.targetType === "ACCOUNT" ? (
+            <FormField id="recurring-confirmation" label="Ao vencer">
+              <Select id="recurring-confirmation" value={form.requiresConfirmation ? "PLANNED" : "SETTLED"} onChange={(event) => setForm({ ...form, requiresConfirmation: event.target.value === "PLANNED" })}>
+                <option value="PLANNED">Aguardar confirmação</option>
+                <option value="SETTLED">Efetivar automaticamente</option>
+              </Select>
+            </FormField>
+          ) : null}
           <FormField id="recurring-description" label="Descricao"><Textarea id="recurring-description" required value={form.description} onChange={(event) => setForm({ ...form, description: event.target.value })} /></FormField>
           <div className="flex justify-end gap-2"><Button disabled={isActionPending("recurring:save")} variant="secondary" onClick={() => setIsOpen(false)}>Cancelar</Button><Button disabled={isActionPending("recurring:save")} type="submit">{isActionPending("recurring:save") ? "Salvando..." : "Salvar"}</Button></div>
         </form>

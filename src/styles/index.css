@@ -86,7 +86,34 @@
 
   .landing-hero {
     @apply border-y border-[#324940] bg-[#142421] text-white;
-    background-image: radial-gradient(ellipse at 82% 35%, #2c493d, transparent 56%);
+    background-image:
+      radial-gradient(ellipse at 85% 30%, #2b4b3c 0%, transparent 62%),
+      linear-gradient(120deg, #142421 20%, #1b362c);
+  }
+
+  .landing-preview-tabs [aria-selected="true"] {
+    @apply bg-accent text-[#172820] shadow-sm;
+  }
+
+  @media (max-width: 360px) {
+    .landing-nav-brand > span {
+      @apply gap-1.5 text-lg;
+    }
+
+    .landing-nav-brand .brand-mark {
+      @apply h-8 w-8;
+    }
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    .landing-preview-reveal {
+      animation: landing-preview-reveal 160ms ease-out;
+    }
+  }
+
+  @keyframes landing-preview-reveal {
+    from { opacity: 0.65; }
+    to { opacity: 1; }
   }
 
   .auth-canvas {

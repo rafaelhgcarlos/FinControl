@@ -13,16 +13,16 @@ describe("splitPurchaseIntoInstallments", () => {
 
 describe("card invoice date calculations", () => {
   it("move a compra para o ciclo seguinte quando passa do fechamento", () => {
-    expect(resolveInvoiceCycleDate(new Date("2026-08-11T12:00:00"), 10).getMonth()).toBe(8);
+    const cycle = resolveInvoiceCycleDate(new Date("2026-08-11T12:00:00-03:00"), 10);
+    expect(toSaoPauloDateKey(cycle)).toBe("2026-09-01");
   });
 
   it("calcula fechamento e vencimento com meses de tamanhos diferentes", () => {
-    const dates = buildInvoiceDates(new Date("2026-02-01T12:00:00"), 31, 5);
+    const dates = buildInvoiceDates(new Date("2026-02-01T12:00:00-03:00"), 31, 5);
 
     expect(dates.cycleKey).toBe("2026-02");
-    expect(dates.closingDate.getDate()).toBe(28);
-    expect(dates.dueDate.getMonth()).toBe(2);
-    expect(dates.dueDate.getDate()).toBe(5);
+    expect(toSaoPauloDateKey(dates.closingDate)).toBe("2026-02-28");
+    expect(toSaoPauloDateKey(dates.dueDate)).toBe("2026-03-05");
   });
 
   it("mantém a compra de 31 de janeiro no ciclo seguinte sem pular fevereiro", () => {

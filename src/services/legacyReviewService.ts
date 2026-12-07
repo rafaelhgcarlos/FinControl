@@ -3,7 +3,7 @@ import { collections } from "../firebase/collections";
 import { firestore } from "../firebase/config";
 import type { Account } from "../types/account";
 import type { Transaction } from "../types/transaction";
-import { saoPauloMonthRange, toSaoPauloDateKey } from "../utils/date";
+import { monthKey, saoPauloMonthRange, toSaoPauloDateKey } from "../utils/date";
 import { createConverter } from "./firestoreConverters";
 import { monthlySummaryDelta, rebuildMonthlySummaries } from "./monthlySummariesService";
 import { applyTransactionEffects, reverseBalanceDeltas } from "./transactionsService";
@@ -66,7 +66,7 @@ export function prepareLegacyReview(
       id: item.id,
       date: item.date.getTime(),
       updatedAt: item.updatedAt.getTime(),
-      months: [monthlySummaryDelta(item).monthKey, toSaoPauloDateKey(item.date).slice(0, 7)],
+      months: [monthlySummaryDelta(item).monthKey, monthKey(item.date)],
     })),
   };
 }

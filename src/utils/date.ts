@@ -3,15 +3,38 @@ export const businessTimeZone = "America/Sao_Paulo";
 const businessDateFormatter = new Intl.DateTimeFormat("en-CA", {
   day: "2-digit", month: "2-digit", year: "numeric", timeZone: businessTimeZone,
 });
+const businessOffsetFormatter = new Intl.DateTimeFormat("en-US", {
+  timeZone: businessTimeZone, timeZoneName: "longOffset",
+});
 
 export function toSaoPauloDateKey(date: Date) {
   return businessDateFormatter.format(date);
 }
 
+export function saoPauloDayStart(key: string) {
+  const midnight = new Date(`${key}T00:00:00Z`);
+  const noon = new Date(`${key}T12:00:00Z`);
+  const midnights = [midnight, noon].map((sample) => {
+    const offset = businessOffsetFormatter.formatToParts(sample).find((part) => part.type === "timeZoneName")?.value.slice(3) || "Z";
+    return Date.parse(`${key}T00:00:00${offset}`);
+  });
+  // Nas mudanças históricas à meia-noite em São Paulo, o maior instante é o início real do dia.
+  return new Date(Math.max(...midnights));
+}
+
+export function saoPauloDayRange(startKey: string, endKey: string) {
+  const nextDay = new Date(`${endKey}T00:00:00Z`);
+  nextDay.setUTCDate(nextDay.getUTCDate() + 1);
+  return {
+    startDate: saoPauloDayStart(startKey),
+    endDate: new Date(saoPauloDayStart(nextDay.toISOString().slice(0, 10)).getTime() - 1),
+  };
+}
+
 export function saoPauloMonthRange(year: number, monthIndex: number) {
   const month = String(monthIndex + 1).padStart(2, "0");
   const next = monthIndex === 11 ? `${year + 1}-01` : `${year}-${String(monthIndex + 2).padStart(2, "0")}`;
-  return { startDate: new Date(`${year}-${month}-01T00:00:00-03:00`), endDate: new Date(new Date(`${next}-01T00:00:00-03:00`).getTime() - 1) };
+  return { startDate: saoPauloDayStart(`${year}-${month}-01`), endDate: new Date(saoPauloDayStart(`${next}-01`).getTime() - 1) };
 }
 
 export function formatDatePtBr(date: Date) {

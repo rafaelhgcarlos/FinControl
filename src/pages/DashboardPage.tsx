@@ -53,7 +53,7 @@ export function DashboardPage() {
 
   const stats = analytics ? [
     { label: "Receitas do período", value: formatCurrencyFromCents(analytics.incomeInCents), icon: ArrowUpRight, detail: "Entradas consideradas no período", tone: "emerald" as const },
-    { label: "Despesas do período", value: formatCurrencyFromCents(analytics.expenseInCents), icon: ReceiptText, detail: analytics.topExpenseCategory ? `Maior impacto: ${analytics.topExpenseCategory.name}` : "Sem categoria dominante", tone: "rose" as const },
+    { label: "Despesas do período", value: formatCurrencyFromCents(analytics.expenseInCents), icon: ReceiptText, detail: "Saídas efetivadas, incluindo faturas pagas", tone: "rose" as const },
     { label: "Resultado do período", value: formatCurrencyFromCents(analytics.resultInCents), icon: analytics.resultInCents >= 0 ? ArrowUpRight : ArrowDownRight, detail: analytics.savingsRate === null ? "Sem receita no período" : `${analytics.savingsRate.toFixed(1)}% da receita preservada`, tone: analytics.resultInCents >= 0 ? "emerald" as const : "rose" as const },
   ] : [];
 

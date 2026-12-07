@@ -1,9 +1,10 @@
-import { Timestamp, collection, doc, getDocs, getDocsFromServer, limit, orderBy, query, startAfter, where, writeBatch, type QueryDocumentSnapshot, type QuerySnapshot } from "firebase/firestore";
+import { Timestamp, collection, doc, getDocs, limit, query, where, writeBatch } from "firebase/firestore";
 import { collections } from "../../../firebase/collections";
 import { firestore } from "../../../firebase/config";
 import type { CardInstallment, CardInvoice, CardPayment, CardPurchase, CreditCard } from "../../../types/creditCard";
 import { normalizeInvoice } from "./cardsCalculations";
 import { createConverter } from "../../../services/firestoreConverters";
+import { listUserEventsInPeriod, type PeriodEventSource } from "../../../services/periodEventsService";
 
 const cardConverter = createConverter<CreditCard>();
 const purchaseConverter = createConverter<CardPurchase>();
@@ -42,24 +43,14 @@ export async function listPurchases(userId: string) {
   return snapshot.docs.map((item) => item.data()).sort((left, right) => right.purchaseDate.getTime() - left.purchaseDate.getTime());
 }
 
-export async function listPurchasesInPeriod(userId: string, startDate: Date, endDate: Date, source: "default" | "server" = "default") {
-  const purchases: CardPurchase[] = [];
-  const purchaseRef = collection(firestore, collections.cardPurchases).withConverter(purchaseConverter);
-  const dateRange = [
-    where("userId", "==", userId),
-    where("purchaseDate", ">=", Timestamp.fromDate(startDate)),
-    where("purchaseDate", "<=", Timestamp.fromDate(endDate)),
-    orderBy("purchaseDate", "desc"),
-  ];
-  const pageSize = 250;
-  const read = source === "server" ? getDocsFromServer : getDocs;
-  let cursor: QueryDocumentSnapshot<CardPurchase> | undefined;
-  do {
-    const page: QuerySnapshot<CardPurchase> = await read(query(purchaseRef, ...dateRange, ...(cursor ? [startAfter(cursor)] : []), limit(pageSize)));
-    purchases.push(...page.docs.map((item) => item.data()));
-    cursor = page.size === pageSize ? page.docs.at(-1) : undefined;
-  } while (cursor);
-  return purchases;
+export function listPurchasesInPeriod(userId: string, startDate: Date, endDate: Date, source?: PeriodEventSource) {
+  return listUserEventsInPeriod(collection(firestore, collections.cardPurchases).withConverter(purchaseConverter),
+    userId, "purchaseDate", startDate, endDate, source);
+}
+
+export function listCardPaymentsInPeriod(userId: string, startDate: Date, endDate: Date, source?: PeriodEventSource) {
+  return listUserEventsInPeriod(collection(firestore, collections.cardPayments).withConverter(paymentConverter),
+    userId, "paidAt", startDate, endDate, source);
 }
 
 export async function listCardPayments(userId: string) {

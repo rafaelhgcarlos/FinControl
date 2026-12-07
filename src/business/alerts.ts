@@ -43,7 +43,7 @@ export function buildFinancialAlerts(input: {
   invoices: Array<Pick<CardInvoice, "id" | "dueDate" | "paidInCents" | "totalInCents" | "status"> & { cardName?: string }>;
   recurrences: RecurringTransaction[];
   goals: AlertGoal[];
-  largestExpense: Transaction | null;
+  largestExpense: Pick<Transaction, "amountInCents" | "description"> | null;
   today?: Date;
 }) {
   const today = startOfDay(input.today ?? new Date());

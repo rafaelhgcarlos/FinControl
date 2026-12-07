@@ -5,6 +5,10 @@ export function transactionStatus(transaction: Pick<Transaction, "status">): Tra
   return transaction.status ?? "SETTLED";
 }
 
+export function transactionEffectiveDate(transaction: Pick<Transaction, "date" | "effectiveDate">) {
+  return transaction.effectiveDate ?? transaction.date;
+}
+
 export function transactionSituation(transaction: Pick<Transaction, "status" | "date" | "plannedDate">, today = new Date()) {
   const status = transactionStatus(transaction);
   if (status === "PLANNED" && toSaoPauloDateKey(transaction.plannedDate ?? transaction.date) < toSaoPauloDateKey(today)) return "OVERDUE";

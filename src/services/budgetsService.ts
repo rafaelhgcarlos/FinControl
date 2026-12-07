@@ -5,7 +5,7 @@ import { firestore } from "../firebase/config";
 import type { Budget, BudgetStatus } from "../types/budget";
 import { listPurchasesInPeriod } from "../features/cards/services/cardsQueriesService";
 import { createConverter } from "./firestoreConverters";
-import { listSettledTransactionsInPeriod } from "./transactionsService";
+import { listSettledTransactionsInPeriod } from "./periodEventsService";
 
 const budgetConverter = createConverter<Budget>();
 

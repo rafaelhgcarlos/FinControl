@@ -94,6 +94,14 @@
       ]
     },
     {
+      "collectionGroup": "cardPayments",
+      "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "userId", "order": "ASCENDING" },
+        { "fieldPath": "paidAt", "order": "DESCENDING" }
+      ]
+    },
+    {
       "collectionGroup": "cardInvoices",
       "queryScope": "COLLECTION",
       "fields": [

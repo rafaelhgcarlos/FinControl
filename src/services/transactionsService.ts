@@ -103,20 +103,6 @@ export function suggestedTransactionStatus(date: Date, today = new Date()) {
   return toSaoPauloDateKey(date) > toSaoPauloDateKey(today) ? "PLANNED" : "SETTLED";
 }
 
-export async function listSettledTransactionsInPeriod(userId: string, startDate: Date, endDate: Date) {
-  const filters = { status: "SETTLED" as const, startDate, endDate };
-  const transactions: Transaction[] = [];
-  let cursor: DocumentSnapshot | null = null;
-  let hasMore = true;
-  while (hasMore) {
-    const page = await listTransactionsPage(userId, filters, 250, cursor);
-    transactions.push(...page.items);
-    cursor = page.lastDoc;
-    hasMore = page.hasMore;
-  }
-  return transactions;
-}
-
 export async function createTransaction(userId: string, input: TransactionInput, accounts: Account[], categories: Category[]) {
   validateTransactionInput(input, accounts, categories, userId);
   const now = Timestamp.now();

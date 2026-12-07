@@ -1,15 +1,15 @@
-import { Timestamp, collection, doc, getDocs, getDocsFromServer, increment, limit, orderBy, query, runTransaction, startAfter, where, type DocumentSnapshot, type Firestore, type QuerySnapshot, type Transaction as FirestoreTransaction } from "firebase/firestore";
-import { transactionStatus } from "../business/transactionLifecycle";
+import { Timestamp, collection, doc, getDocs, increment, query, runTransaction, where, type Firestore, type Transaction as FirestoreTransaction } from "firebase/firestore";
+import { transactionEffectiveDate } from "../business/transactionLifecycle";
 import { collections } from "../firebase/collections";
 import { firestore } from "../firebase/config";
 import { listPurchasesInPeriod } from "../features/cards/services/cardsQueriesService";
 import type { MonthlySummary } from "../types/monthlySummary";
 import type { Transaction } from "../types/transaction";
-import { monthKey, saoPauloMonthRange, toSaoPauloDateKey } from "../utils/date";
+import { saoPauloMonthRange, toSaoPauloDateKey } from "../utils/date";
 import { createConverter } from "./firestoreConverters";
+import { listSettledTransactionsInPeriod } from "./periodEventsService";
 
 const monthlySummaryConverter = createConverter<MonthlySummary>();
-const transactionConverter = createConverter<Transaction>();
 
 export function monthlySummaryId(userId: string, key: string) {
   return `${userId}_${key}`;
@@ -22,7 +22,7 @@ export function monthlySummaryDelta(transaction: SummaryMovement, multiplier = 1
   const expenseInCents = transaction.type === "EXPENSE" ? transaction.amountInCents * multiplier : 0;
   const categoryId = transaction.type === "EXPENSE" ? transaction.categoryId : undefined;
   return {
-    monthKey: transaction.effectiveDate ? toSaoPauloDateKey(transaction.effectiveDate).slice(0, 7) : monthKey(transaction.date),
+    monthKey: toSaoPauloDateKey(transactionEffectiveDate(transaction)).slice(0, 7),
     incomeInCents,
     expenseInCents,
     transactionCount: multiplier,
@@ -113,11 +113,12 @@ export async function rebuildMonthlySummaries(userId: string, startDate: Date, e
     const rebuilt = await runTransaction(firestore, async (transaction) => {
       // Se houver uma baixa concorrente, a versão do resumo muda e o Firestore refaz a leitura.
       const current = (await transaction.get(ref)).data();
-      const [movements, purchases] = await Promise.all([
-        listAllTransactionsForSummary(userId, monthStart, monthEnd),
+      const [settled, purchases] = await Promise.all([
+        listSettledTransactionsInPeriod(userId, monthStart, monthEnd, "server"),
         listPurchasesInPeriod(userId, monthStart, monthEnd, "server"),
       ]);
-      const settled = movements.filter((item) => transactionStatus(item) === "SETTLED");
+      // Resumo mensal de consumo. Compras entram pela data da compra e pagamentos
+      // de fatura pertencem ao fluxo de caixa, que tem outra base de eventos.
       const entries = [
         ...settled,
         ...purchases.map((purchase) => ({ ...purchase, type: "EXPENSE" as const, date: purchase.purchaseDate })),
@@ -141,25 +142,4 @@ export async function rebuildMonthlySummaries(userId: string, startDate: Date, e
     range = saoPauloMonthRange(nextYear, nextMonth - 1);
   }
   return updated;
-}
-
-async function listAllTransactionsForSummary(userId: string, startDate: Date, endDate: Date) {
-  const transactions: Transaction[] = [];
-  let cursor: DocumentSnapshot | null = null;
-  let hasMore = true;
-  while (hasMore) {
-    const snapshot: QuerySnapshot<Transaction> = await getDocsFromServer(query(
-      collection(firestore, collections.transactions).withConverter(transactionConverter),
-      where("userId", "==", userId),
-      where("date", ">=", Timestamp.fromDate(startDate)),
-      where("date", "<=", Timestamp.fromDate(endDate)),
-      orderBy("date", "desc"),
-      ...(cursor ? [startAfter(cursor)] : []),
-      limit(500),
-    ));
-    transactions.push(...snapshot.docs.map((item: DocumentSnapshot<Transaction>) => item.data() as Transaction));
-    cursor = snapshot.docs.at(-1) ?? null;
-    hasMore = snapshot.docs.length === 500;
-  }
-  return transactions;
 }

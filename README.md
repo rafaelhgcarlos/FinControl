@@ -69,6 +69,18 @@ Para conferir manualmente, inicie `npm run firebase:emulators -- --project demo-
 
 Antes de liberar o fluxo em produção, registre os saldos e os resumos dos meses de referência e repita a verificação acima no emulador. Se uma revisão real for interrompida, retome no navegador original e confira o resultado por conta. Caso as escolhas locais tenham sido perdidas, revise apenas os candidatos restantes. Em **Relatórios**, selecione cada mês afetado e clique em **Reconciliar**, conferindo os registros já previstos no histórico.
 
+### Conferência dos relatórios e do CSV
+
+Em **Relatórios → Personalizado**, selecione o primeiro e o último dia. O intervalo inclui ambos os dias no fuso `America/Sao_Paulo`. Os indicadores usam o período inteiro. **Anterior** e **Próxima** mudam somente os registros exibidos, e **CSV** exporta todos os registros elegíveis.
+
+- Caixa realizado usa a data de efetivação, ou a data original para lançamentos legados sem situação. Receitas são entradas e despesas efetivadas e pagamentos de fatura são saídas. Transferências próprias aparecem como registros e têm efeito líquido zero no caixa consolidado.
+- Consumo usa despesas efetivadas e o valor integral das compras na data da compra. A média, o maior gasto e as categorias usam esse conjunto. O pagamento da fatura entra apenas no caixa, na data do pagamento.
+- Previstos aparecem em um quadro separado pela data prevista. Cancelados ficam fora dos indicadores, da tabela e do CSV. O arquivo mantém as colunas `Data;Tipo;Descricao;Valor` e identifica compras e pagamentos com `CARD_PURCHASE` e `CARD_PAYMENT`. Para somar saídas de caixa no CSV, use `EXPENSE` e `CARD_PAYMENT`.
+
+A suíte `npm run test:e2e` prepara esses exemplos no emulador em `e2e/reports.spec.ts`. De **28/01/2026 a 03/02/2026**, confira R$ 1.000 de entradas, R$ 200 de saídas, R$ 800 de variação e duas linhas de dados no CSV. Em **10/03/2026**, confira R$ 1.250 em saídas e 125 linhas de dados no CSV, mesmo com a tabela na primeira página de 25 registros.
+
+Antes de publicar a aplicação, disponibilize o índice de `cardPayments` por usuário e data de pagamento descrito em `firestore.indexes.json`. Confira o estado `READY` com `firebase firestore:indexes --pretty`.
+
 ### Administracao no plano Spark
 
 O papel administrativo nao pode ser concedido pelo cliente. Para promover um usuario, crie manualmente pelo Console do Firebase o documento `admins/{uid}` com `active: true` e `createdAt` como timestamp. As Security Rules permitem que o usuario leia somente a propria associacao e impedem criacao ou alteracao pelo aplicativo.

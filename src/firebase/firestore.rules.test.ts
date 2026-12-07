@@ -22,6 +22,7 @@ import {
   Timestamp,
   updateDoc,
   where,
+  writeBatch,
   type Firestore,
 } from "firebase/firestore";
 import { changeTransactionStatus, createTransaction, deleteTransaction, updateTransaction } from "../services/transactionsService";
@@ -30,6 +31,7 @@ import { transactionSituation } from "../business/transactionLifecycle";
 import { rebuildMonthlySummaries } from "../services/monthlySummariesService";
 import { calculateAccountBalance } from "../services/accountsService";
 import { confirmLegacyReview, loadLegacyReview, prepareLegacyReview, previewLegacyReview } from "../services/legacyReviewService";
+import { getPeriodAnalytics, resolvePeriod } from "../services/analyticsService";
 import type { Account } from "../types/account";
 import type { Category } from "../types/category";
 import type { CreditCard } from "../types/creditCard";
@@ -109,6 +111,102 @@ function transactionData(userId = userA) {
     categoryId: "category-a",
   };
 }
+
+describe("relatórios por período", () => {
+  const start = new Date("2026-01-28T12:00:00-03:00");
+  const end = new Date("2026-02-03T12:00:00-03:00");
+  const period = resolvePeriod("custom", start, end);
+  const at = (instant: string) => Timestamp.fromDate(new Date(instant));
+
+  beforeEach(async () => {
+    const db = authedDb(userA);
+    testFirestore.db = db;
+    await setDoc(doc(db, "categories", "category-a"), categoryData());
+  });
+
+  it("soma apenas a parte selecionada de janeiro e fevereiro, mesmo com resumos mensais", async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      const batch = writeBatch(db);
+      const records = [
+        { id: "jan27", type: "INCOME", amountInCents: 90000, date: at("2026-01-28T02:59:59.999Z") },
+        { id: "jan31", type: "INCOME", amountInCents: 100000, date: at("2026-02-01T02:59:59.999Z") },
+        { id: "feb01", type: "EXPENSE", amountInCents: 20000, date: at("2026-02-01T03:00:00Z") },
+        { id: "feb04", type: "EXPENSE", amountInCents: 40000, date: at("2026-02-04T03:00:00Z") },
+      ];
+      for (const { id, ...record } of records) batch.set(doc(db, "transactions", id), { ...transactionData(), ...record });
+      for (const month of ["2026-01", "2026-02"]) {
+        batch.set(doc(db, "monthlySummaries", `${userA}_${month}`), {
+          userId: userA, monthKey: month, createdAt: now, updatedAt: now,
+          incomeInCents: 999999, expenseInCents: 999999, transactionCount: 99, categorySpending: {},
+        });
+      }
+      await batch.commit();
+    });
+
+    const result = await getPeriodAnalytics(userA, period, "server");
+    expect(result).toMatchObject({ incomeInCents: 100000, expenseInCents: 20000, resultInCents: 80000, consumptionInCents: 20000 });
+    expect(result.movements.map(({ id }) => id)).toEqual(["feb01", "jan31"]);
+    expect(result.monthlyEvolution.map(({ balanceInCents }) => balanceInCents)).toEqual([100000, -20000]);
+
+    const january = resolvePeriod("month", undefined, undefined, start);
+    expect(await getPeriodAnalytics(userA, january, "server")).toMatchObject({
+      incomeInCents: 190000, expenseInCents: 0, resultInCents: 190000,
+    });
+  });
+
+  it("separa caixa, consumo e previsões nos limites civis da consulta", async () => {
+    const first = at("2026-01-28T03:00:00Z");
+    const last = new Timestamp(at("2026-02-04T02:59:59Z").seconds, 999999000);
+    const purchaseDate = at("2026-02-01T02:59:59.000Z");
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const db = context.firestore();
+      const batch = writeBatch(db);
+      const original = transactionData();
+      batch.set(doc(db, "transactions", "effective"), {
+        ...original, type: "INCOME", amountInCents: 100000, date: first, status: "SETTLED",
+        effectiveDate: first, plannedDate: at("2026-01-20T12:00:00Z"),
+      });
+      batch.set(doc(db, "transactions", "expense"), { ...original, date: first, amountInCents: 12000 });
+      batch.set(doc(db, "transactions", "transfer"), {
+        ...original, date: first, amountInCents: 73000, type: "TRANSFER", destinationAccountId: "account-b", categoryId: null,
+      });
+      batch.set(doc(db, "transactions", "planned"), {
+        ...original, date: last, amountInCents: 7700, status: "PLANNED", plannedDate: last, effectiveDate: null,
+      });
+      batch.set(doc(db, "transactions", "canceled"), {
+        ...original, date: last, amountInCents: 35000, status: "CANCELED", plannedDate: last, effectiveDate: null,
+      });
+      batch.set(doc(db, "cardPurchases", "purchase"), {
+        userId: userA, createdAt: now, updatedAt: now, cardId: "card", categoryId: "category-a",
+        amountInCents: 30000, purchaseDate, description: "Compra parcelada", installmentsCount: 3,
+        firstInstallmentDate: purchaseDate, idempotencyKey: "purchase",
+      });
+      batch.set(doc(db, "cardPayments", "payment"), {
+        userId: userA, createdAt: now, updatedAt: now, cardId: "card", invoiceId: "invoice", accountId: "account-a",
+        amountInCents: 18000, paidAt: last,
+      });
+      await batch.commit();
+    });
+
+    const result = await getPeriodAnalytics(userA, period, "server");
+    expect(result).toMatchObject({
+      incomeInCents: 100000, expenseInCents: 30000, resultInCents: 70000,
+      consumptionInCents: 42000, averageExpenseInCents: 21000, plannedIncomeInCents: 0, plannedExpenseInCents: 7700,
+      largestExpense: { id: "purchase", amountInCents: 30000 }, topExpenseCategory: { categoryId: "category-a", amountInCents: 42000 },
+    });
+    expect(result.monthlyEvolution.map(({ incomeInCents, expenseInCents }) => [incomeInCents, expenseInCents])).toEqual([[100000, 12000], [0, 18000]]);
+    expect(result.timeSeries.map(({ label, expenseInCents }) => [label, expenseInCents])).toEqual([["28/01", 12000], ["31/01", 30000]]);
+    expect(result.movements.map(({ id }) => id)).toEqual(["payment", "purchase", "transfer", "expense", "effective"]);
+
+    await rebuildMonthlySummaries(userA, period.startDate, period.endDate);
+    const db = testFirestore.db as Firestore;
+    expect((await getDoc(doc(db, "monthlySummaries", `${userA}_2026-01`))).data()).toMatchObject({
+      incomeInCents: 100000, expenseInCents: 42000, categorySpending: { "category-a": 42000 }, transactionCount: 4,
+    });
+    expect((await getDoc(doc(db, "monthlySummaries", `${userA}_2026-02`))).exists()).toBe(false);
+  });
+});
 
 describe("ciclo de vida dos lançamentos", () => {
   const april = new Date("2026-04-30T12:00:00-03:00");

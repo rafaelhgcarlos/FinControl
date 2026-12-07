@@ -18,7 +18,7 @@ export async function loadLegacyReview(userId: string, today = new Date()) {
       collection(firestore, collections.transactions).withConverter(transactionConverter),
       where("userId", "==", userId),
       where("date", ">", Timestamp.fromDate(new Date(`${cutoff}T23:59:59.999-03:00`))),
-      orderBy("date", "asc"),
+      orderBy("date", "desc"),
     )),
     getDocsFromServer(query(
       collection(firestore, collections.accounts).withConverter(accountConverter),
@@ -27,7 +27,8 @@ export async function loadLegacyReview(userId: string, today = new Date()) {
   ]);
   return {
     candidates: transactions.docs.map((item) => item.data())
-      .filter((item) => item.status === undefined && toSaoPauloDateKey(item.date) > cutoff),
+      .filter((item) => item.status === undefined && toSaoPauloDateKey(item.date) > cutoff)
+      .reverse(),
     accounts: accounts.docs.map((item) => item.data()).sort((a, b) => a.name.localeCompare(b.name, "pt-BR")),
   };
 }

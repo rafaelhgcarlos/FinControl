@@ -1,6 +1,6 @@
 import { Input } from "./Input";
 import { Button } from "./Button";
-import { toDateInputValue } from "../utils/date";
+import { toSaoPauloDateKey } from "../utils/date";
 import type { DashboardPeriod, PeriodPreset } from "../services/analyticsService";
 
 const presets: Array<{ value: PeriodPreset; label: string }> = [
@@ -38,14 +38,14 @@ export function PeriodFilter({ onCustomChange, onPresetChange, period }: PeriodF
           <Input
             aria-label="Data inicial"
             type="date"
-            value={toDateInputValue(period.startDate)}
-            onChange={(event) => onCustomChange(new Date(`${event.target.value}T00:00:00`), period.endDate)}
+            value={toSaoPauloDateKey(period.startDate)}
+            onChange={(event) => { if (event.target.value) onCustomChange(new Date(`${event.target.value}T12:00:00-03:00`), period.endDate); }}
           />
           <Input
             aria-label="Data final"
             type="date"
-            value={toDateInputValue(period.endDate)}
-            onChange={(event) => onCustomChange(period.startDate, new Date(`${event.target.value}T23:59:59`))}
+            value={toSaoPauloDateKey(period.endDate)}
+            onChange={(event) => { if (event.target.value) onCustomChange(period.startDate, new Date(`${event.target.value}T12:00:00-03:00`)); }}
           />
         </div>
       ) : null}

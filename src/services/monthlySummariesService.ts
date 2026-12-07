@@ -1,9 +1,11 @@
-import { Timestamp, collection, doc, getDocs, increment, limit, orderBy, query, startAfter, where, writeBatch, type DocumentSnapshot, type QuerySnapshot, type Transaction as FirestoreTransaction } from "firebase/firestore";
+import { Timestamp, collection, doc, getDocs, increment, limit, orderBy, query, runTransaction, startAfter, where, type DocumentSnapshot, type Firestore, type QuerySnapshot, type Transaction as FirestoreTransaction } from "firebase/firestore";
+import { transactionStatus } from "../business/transactionLifecycle";
 import { collections } from "../firebase/collections";
 import { firestore } from "../firebase/config";
+import { listPurchasesInPeriod } from "../features/cards/services/cardsQueriesService";
 import type { MonthlySummary } from "../types/monthlySummary";
 import type { Transaction } from "../types/transaction";
-import { monthKey } from "../utils/date";
+import { monthKey, saoPauloMonthRange, toSaoPauloDateKey } from "../utils/date";
 import { createConverter } from "./firestoreConverters";
 
 const monthlySummaryConverter = createConverter<MonthlySummary>();
@@ -13,12 +15,14 @@ export function monthlySummaryId(userId: string, key: string) {
   return `${userId}_${key}`;
 }
 
-export function monthlySummaryDelta(transaction: Pick<Transaction, "amountInCents" | "categoryId" | "date" | "type">, multiplier = 1) {
+type SummaryMovement = Pick<Transaction, "amountInCents" | "categoryId" | "date" | "type" | "effectiveDate">;
+
+export function monthlySummaryDelta(transaction: SummaryMovement, multiplier = 1) {
   const incomeInCents = transaction.type === "INCOME" ? transaction.amountInCents * multiplier : 0;
   const expenseInCents = transaction.type === "EXPENSE" ? transaction.amountInCents * multiplier : 0;
   const categoryId = transaction.type === "EXPENSE" ? transaction.categoryId : undefined;
   return {
-    monthKey: monthKey(transaction.date),
+    monthKey: transaction.effectiveDate ? toSaoPauloDateKey(transaction.effectiveDate).slice(0, 7) : monthKey(transaction.date),
     incomeInCents,
     expenseInCents,
     transactionCount: multiplier,
@@ -26,7 +30,7 @@ export function monthlySummaryDelta(transaction: Pick<Transaction, "amountInCent
   };
 }
 
-export function applyMonthlySummaryDelta(dbTransaction: FirestoreTransaction, userId: string, transaction: Pick<Transaction, "amountInCents" | "categoryId" | "date" | "type">, multiplier = 1) {
+export function applyMonthlySummaryDelta(dbTransaction: FirestoreTransaction, userId: string, transaction: SummaryMovement, multiplier = 1) {
   const delta = monthlySummaryDelta(transaction, multiplier);
   const summaryRef = doc(firestore, collections.monthlySummaries, monthlySummaryId(userId, delta.monthKey));
   dbTransaction.set(summaryRef, {
@@ -43,6 +47,46 @@ export function applyMonthlySummaryDelta(dbTransaction: FirestoreTransaction, us
   }, { merge: true });
 }
 
+export async function readMonthlySummaryAdjustments(
+  dbTransaction: FirestoreTransaction,
+  db: Firestore,
+  userId: string,
+  previous?: Transaction,
+  next?: SummaryMovement,
+) {
+  const reverse = previous && monthlySummaryDelta(previous, -1);
+  const apply = next && monthlySummaryDelta(next);
+  const keys = new Set([reverse?.monthKey, apply?.monthKey].filter((key): key is string => key !== undefined));
+  return Promise.all([...keys].map(async (key) => {
+    const ref = doc(db, collections.monthlySummaries, monthlySummaryId(userId, key));
+    const current = (await dbTransaction.get(ref.withConverter(monthlySummaryConverter))).data();
+    const now = Timestamp.now();
+    const totals = {
+      incomeInCents: current?.incomeInCents ?? 0,
+      expenseInCents: current?.expenseInCents ?? 0,
+      transactionCount: current?.transactionCount ?? 0,
+      categorySpending: { ...current?.categorySpending },
+    };
+    // Registros anteriores aos resumos podem já ter alterado apenas o saldo.
+    const recorded = current && reverse && current.transactionCount > 0
+      && totals.incomeInCents + reverse.incomeInCents >= 0 && totals.expenseInCents + reverse.expenseInCents >= 0;
+    const deltas = [recorded ? reverse : undefined, apply].filter((delta): delta is ReturnType<typeof monthlySummaryDelta> => delta?.monthKey === key);
+    if (deltas.length === 0) return null;
+    for (const delta of deltas) {
+      totals.incomeInCents += delta.incomeInCents;
+      totals.expenseInCents += delta.expenseInCents;
+      totals.transactionCount += delta.transactionCount;
+      for (const [category, amount] of Object.entries(delta.categorySpending)) {
+        totals.categorySpending[category] = Math.max(0, (totals.categorySpending[category] ?? 0) + amount);
+      }
+    }
+    return {
+      ref,
+      data: { ...totals, userId, monthKey: key, createdAt: current ? Timestamp.fromDate(current.createdAt) : now, updatedAt: now },
+    };
+  }));
+}
+
 export async function listMonthlySummaries(userId: string, startMonthKey: string, endMonthKey: string) {
   const snapshot = await getDocs(
     query(
@@ -56,41 +100,45 @@ export async function listMonthlySummaries(userId: string, startMonthKey: string
 }
 
 export async function rebuildMonthlySummaries(userId: string, startDate: Date, endDate: Date) {
-  const transactions = await listAllTransactionsForSummary(userId, startDate, endDate);
-  const byMonth = new Map<string, MonthlySummary>();
-  transactions.forEach((transaction) => {
-    const key = monthKey(transaction.date);
-    const current = byMonth.get(key) ?? {
-      id: monthlySummaryId(userId, key),
-      userId,
-      monthKey: key,
-      incomeInCents: 0,
-      expenseInCents: 0,
-      transactionCount: 0,
-      categorySpending: {},
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    };
-    if (transaction.type === "INCOME") current.incomeInCents += transaction.amountInCents;
-    if (transaction.type === "EXPENSE") {
-      current.expenseInCents += transaction.amountInCents;
-      const categoryId = transaction.categoryId ?? "uncategorized";
-      current.categorySpending[categoryId] = (current.categorySpending[categoryId] ?? 0) + transaction.amountInCents;
-    }
-    current.transactionCount += 1;
-    byMonth.set(key, current);
-  });
-
-  const batch = writeBatch(firestore);
-  Array.from(byMonth.values()).forEach((summary) => {
-    batch.set(doc(firestore, collections.monthlySummaries, summary.id), {
-      ...summary,
-      createdAt: Timestamp.now(),
-      updatedAt: Timestamp.now(),
+  if (endDate < startDate) return 0;
+  const [year, month] = toSaoPauloDateKey(startDate).split("-").map(Number);
+  let range = saoPauloMonthRange(year, month - 1);
+  let updated = 0;
+  while (range.startDate <= endDate) {
+    const { startDate: monthStart, endDate: monthEnd } = range;
+    const key = toSaoPauloDateKey(monthStart).slice(0, 7);
+    const ref = doc(firestore, collections.monthlySummaries, monthlySummaryId(userId, key));
+    const rebuilt = await runTransaction(firestore, async (transaction) => {
+      // Se houver uma baixa concorrente, a versão do resumo muda e o Firestore refaz a leitura.
+      const current = (await transaction.get(ref)).data();
+      const [movements, purchases] = await Promise.all([
+        listAllTransactionsForSummary(userId, monthStart, monthEnd),
+        listPurchasesInPeriod(userId, monthStart, monthEnd),
+      ]);
+      const settled = movements.filter((item) => transactionStatus(item) === "SETTLED");
+      const entries = [
+        ...settled,
+        ...purchases.map((purchase) => ({ ...purchase, type: "EXPENSE" as const, date: purchase.purchaseDate })),
+      ];
+      if (!current && entries.length === 0) return false;
+      const totals = { incomeInCents: 0, expenseInCents: 0, transactionCount: entries.length, categorySpending: {} as Record<string, number> };
+      for (const entry of entries) {
+        const delta = monthlySummaryDelta(entry);
+        totals.incomeInCents += delta.incomeInCents;
+        totals.expenseInCents += delta.expenseInCents;
+        for (const [category, amount] of Object.entries(delta.categorySpending)) {
+          totals.categorySpending[category] = (totals.categorySpending[category] ?? 0) + amount;
+        }
+      }
+      const now = Timestamp.now();
+      transaction.set(ref, { ...totals, userId, monthKey: key, createdAt: current?.createdAt ?? now, updatedAt: now });
+      return true;
     });
-  });
-  await batch.commit();
-  return byMonth.size;
+    if (rebuilt) updated += 1;
+    const [nextYear, nextMonth] = toSaoPauloDateKey(new Date(monthEnd.getTime() + 1)).split("-").map(Number);
+    range = saoPauloMonthRange(nextYear, nextMonth - 1);
+  }
+  return updated;
 }
 
 async function listAllTransactionsForSummary(userId: string, startDate: Date, endDate: Date) {

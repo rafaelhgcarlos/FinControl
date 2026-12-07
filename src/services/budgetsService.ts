@@ -3,13 +3,11 @@ import { calculateBudgetUsage } from "../business/budgets";
 import { collections } from "../firebase/collections";
 import { firestore } from "../firebase/config";
 import type { Budget, BudgetStatus } from "../types/budget";
-import type { CardPurchase } from "../types/creditCard";
-import type { Transaction } from "../types/transaction";
+import { listPurchasesInPeriod } from "../features/cards/services/cardsQueriesService";
 import { createConverter } from "./firestoreConverters";
+import { listSettledTransactionsInPeriod } from "./transactionsService";
 
 const budgetConverter = createConverter<Budget>();
-const transactionConverter = createConverter<Transaction>();
-const purchaseConverter = createConverter<CardPurchase>();
 
 export type BudgetInput = {
   name: string;
@@ -35,20 +33,10 @@ export async function listBudgetsWithUsage(userId: string) {
   if (budgets.length === 0) return [];
   const startDate = new Date(Math.min(...budgets.map((item) => item.startDate.getTime())));
   const endDate = new Date(Math.max(...budgets.map((item) => item.endDate.getTime())));
-  const [transactionSnapshot, purchaseSnapshot] = await Promise.all([
-    getDocs(query(
-      collection(firestore, collections.transactions).withConverter(transactionConverter),
-      where("userId", "==", userId), where("date", ">=", Timestamp.fromDate(startDate)), where("date", "<=", Timestamp.fromDate(endDate)),
-      orderBy("date", "desc"), limit(500),
-    )),
-    getDocs(query(
-      collection(firestore, collections.cardPurchases).withConverter(purchaseConverter),
-      where("userId", "==", userId), where("purchaseDate", ">=", Timestamp.fromDate(startDate)), where("purchaseDate", "<=", Timestamp.fromDate(endDate)),
-      orderBy("purchaseDate", "desc"), limit(500),
-    )),
+  const [transactions, purchases] = await Promise.all([
+    listSettledTransactionsInPeriod(userId, startDate, endDate),
+    listPurchasesInPeriod(userId, startDate, endDate),
   ]);
-  const transactions = transactionSnapshot.docs.map((item) => item.data());
-  const purchases = purchaseSnapshot.docs.map((item) => item.data());
   return budgets.map((budget) => calculateBudgetUsage(budget, transactions, purchases));
 }
 

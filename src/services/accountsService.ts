@@ -18,6 +18,7 @@ import {
   type QuerySnapshot,
 } from "firebase/firestore";
 import { collections } from "../firebase/collections";
+import { transactionStatus } from "../business/transactionLifecycle";
 import { firestore } from "../firebase/config";
 import type { Account, AccountStatus, AccountType } from "../types/account";
 import type { Transaction } from "../types/transaction";
@@ -146,6 +147,7 @@ export async function listAccountTransactions(userId: string) {
 
 export function calculateAccountBalance(account: Account, transactions: Transaction[]) {
   return transactions.reduce((balance, transaction) => {
+    if (transactionStatus(transaction) !== "SETTLED") return balance;
     if (transaction.type === "INCOME" && transaction.accountId === account.id) return balance + transaction.amountInCents;
     if (transaction.type === "EXPENSE" && transaction.accountId === account.id) return balance - transaction.amountInCents;
     if (transaction.type === "TRANSFER" && transaction.destinationAccountId === account.id) return balance + transaction.amountInCents;

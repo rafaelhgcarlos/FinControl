@@ -2,6 +2,7 @@ import {
   Timestamp,
   collection,
   doc,
+  getDoc,
   getDocs,
   limit,
   orderBy,
@@ -10,17 +11,19 @@ import {
   setDoc,
   updateDoc,
   where,
+  type Firestore,
 } from "firebase/firestore";
 import { collections } from "../firebase/collections";
 import { firestore } from "../firebase/config";
-import type { Account } from "../types/account";
 import type { Category } from "../types/category";
 import type { CreditCard } from "../types/creditCard";
 import type { RecurringFrequency, RecurringStatus, RecurringTargetType, RecurringTransaction, RecurringTransactionType } from "../types/recurringTransaction";
 import { createCardPurchase } from "../features/cards";
 import { createConverter } from "./firestoreConverters";
-import { applyMonthlySummaryDelta } from "./monthlySummariesService";
-import { balanceDeltas, type TransactionInput } from "./transactionsService";
+import { applyTransactionEffects, toFirestorePayload } from "./transactionsService";
+import { toSaoPauloDateKey } from "../utils/date";
+
+export { toSaoPauloDateKey } from "../utils/date";
 
 const recurringConverter = createConverter<RecurringTransaction>();
 
@@ -30,6 +33,7 @@ export type RecurringTransactionInput = {
   targetType: RecurringTargetType;
   frequency: RecurringFrequency;
   status: RecurringStatus;
+  requiresConfirmation?: boolean;
   categoryId: string;
   accountId?: string;
   cardId?: string;
@@ -42,6 +46,7 @@ export type RecurringTransactionInput = {
 export type ProcessRecurringOptions = {
   today?: Date;
   maxOccurrences?: number;
+  db?: Firestore;
 };
 
 export async function listRecurringTransactions(userId: string) {
@@ -66,6 +71,7 @@ export async function createRecurringTransaction(userId: string, input: Recurrin
     targetType: input.targetType,
     frequency: input.frequency,
     status: input.status,
+    requiresConfirmation: input.targetType === "ACCOUNT" && (input.requiresConfirmation ?? true),
     categoryId: input.categoryId,
     accountId: input.targetType === "ACCOUNT" ? input.accountId : null,
     cardId: input.targetType === "CARD" ? input.cardId : null,
@@ -86,6 +92,7 @@ export async function updateRecurringTransaction(recurringId: string, input: Rec
     targetType: input.targetType,
     frequency: input.frequency,
     status: input.status,
+    requiresConfirmation: input.targetType === "ACCOUNT" && (input.requiresConfirmation ?? true),
     categoryId: input.categoryId,
     accountId: input.targetType === "ACCOUNT" ? input.accountId : null,
     cardId: input.targetType === "CARD" ? input.cardId : null,
@@ -107,47 +114,41 @@ export async function updateRecurringStatus(recurringId: string, status: Recurri
 export async function processDueRecurringTransactions(
   userId: string,
   recurrences: RecurringTransaction[],
-  accounts: Account[],
   categories: Category[],
   cards: CreditCard[],
   options: ProcessRecurringOptions = {},
 ) {
   const today = options.today ?? new Date();
   const maxOccurrences = options.maxOccurrences ?? 20;
+  const db = options.db ?? firestore;
   let processed = 0;
 
   for (const recurrence of recurrences) {
     if (processed >= maxOccurrences) break;
     const dueDates = resolveDueOccurrences(recurrence, today, maxOccurrences - processed);
     for (const occurrenceDate of dueDates) {
-      if (recurrence.targetType === "CARD") {
-        await processCardOccurrence(userId, recurrence, occurrenceDate, cards, categories);
-      } else {
-        await processAccountOccurrence(userId, recurrence, occurrenceDate);
-      }
-      processed += 1;
-    }
-    if (dueDates.length > 0) {
-      const anchorDay = recurrence.startDate.getDate();
-      const nextOccurrenceDate = dueDates.reduce((next) => advanceRecurringDate(next, recurrence.frequency, anchorDay), recurrence.nextOccurrenceDate);
-      await updateDoc(doc(firestore, collections.recurringTransactions, recurrence.id), {
-        nextOccurrenceDate: Timestamp.fromDate(nextOccurrenceDate),
-        lastProcessedDate: Timestamp.fromDate(dueDates.at(-1) ?? recurrence.nextOccurrenceDate),
-        updatedAt: Timestamp.now(),
-      });
+      const advanced = recurrence.targetType === "CARD"
+        ? await processCardOccurrence(userId, recurrence.id, occurrenceDate, cards, categories)
+        : await processAccountOccurrence(db, userId, recurrence.id, occurrenceDate, today);
+      if (advanced) processed += 1;
     }
   }
 
   return processed;
 }
 
+export async function materializeDueForecasts(userId: string, recurrences?: RecurringTransaction[]) {
+  const entries = recurrences ?? await listRecurringTransactions(userId);
+  return processDueRecurringTransactions(userId, entries.filter((item) => item.targetType === "ACCOUNT" && item.requiresConfirmation), [], []);
+}
+
 export function resolveDueOccurrences(recurrence: RecurringTransaction, today: Date, maxOccurrences: number) {
   if (recurrence.status !== "ACTIVE") return [];
   const dates: Date[] = [];
   let next = startOfSaoPauloDay(recurrence.nextOccurrenceDate);
-  const lastAllowed = recurrence.endDate && recurrence.endDate < today ? recurrence.endDate : today;
+  const lastAllowed = toSaoPauloDateKey(recurrence.endDate && recurrence.endDate < today ? recurrence.endDate : today);
 
-  while (dates.length < maxOccurrences && next <= lastAllowed) {
+  while (dates.length < maxOccurrences && toSaoPauloDateKey(next) <= lastAllowed) {
     dates.push(next);
     next = advanceRecurringDate(next, recurrence.frequency, recurrence.startDate.getDate());
   }
@@ -177,65 +178,61 @@ export function buildRecurringOccurrenceId(recurrenceId: string, occurrenceDate:
   return `recurring_${recurrenceId}_${toSaoPauloDateKey(occurrenceDate)}`;
 }
 
-export function toSaoPauloDateKey(date: Date) {
-  return new Intl.DateTimeFormat("en-CA", {
-    day: "2-digit",
-    month: "2-digit",
-    timeZone: "America/Sao_Paulo",
-    year: "numeric",
-  }).format(date);
-}
-
 function startOfSaoPauloDay(date: Date) {
   return new Date(`${toSaoPauloDateKey(date)}T12:00:00.000-03:00`);
 }
 
-async function processAccountOccurrence(userId: string, recurrence: RecurringTransaction, occurrenceDate: Date) {
-  const transactionId = buildRecurringOccurrenceId(recurrence.id, occurrenceDate);
-  const transactionRef = doc(firestore, collections.transactions, transactionId);
-  const input: TransactionInput = {
-    amountInCents: recurrence.amountInCents,
-    type: recurrence.type,
-    categoryId: recurrence.categoryId,
-    accountId: recurrence.accountId ?? "",
-    date: occurrenceDate,
-    description: recurrence.description,
+function matchesOccurrence(recurrence: RecurringTransaction | undefined, userId: string, occurrenceDate: Date, target: RecurringTargetType): recurrence is RecurringTransaction {
+  return Boolean(recurrence && recurrence.userId === userId && recurrence.targetType === target
+    && recurrence.status === "ACTIVE"
+    && toSaoPauloDateKey(recurrence.nextOccurrenceDate) === toSaoPauloDateKey(occurrenceDate)
+    && (!recurrence.endDate || toSaoPauloDateKey(occurrenceDate) <= toSaoPauloDateKey(recurrence.endDate)));
+}
+
+function advanceOccurrence(recurrence: RecurringTransaction, occurrenceDate: Date, now: Timestamp) {
+  return {
+    nextOccurrenceDate: Timestamp.fromDate(advanceRecurringDate(occurrenceDate, recurrence.frequency, recurrence.startDate.getDate())),
+    lastProcessedDate: Timestamp.fromDate(occurrenceDate),
+    updatedAt: now,
   };
-  const now = Timestamp.now();
+}
 
-  await runTransaction(firestore, async (dbTransaction) => {
+async function processAccountOccurrence(db: Firestore, userId: string, recurrenceId: string, occurrenceDate: Date, today: Date) {
+  const recurrenceRef = doc(db, collections.recurringTransactions, recurrenceId).withConverter(recurringConverter);
+  const transactionRef = doc(db, collections.transactions, buildRecurringOccurrenceId(recurrenceId, occurrenceDate));
+  return runTransaction(db, async (dbTransaction) => {
+    const recurrence = (await dbTransaction.get(recurrenceRef)).data();
+    if (!matchesOccurrence(recurrence, userId, occurrenceDate, "ACCOUNT")) return false;
     const existing = await dbTransaction.get(transactionRef);
-    if (existing.exists()) return;
-
-    const snapshots = await Promise.all(balanceDeltas(input).map(async (delta) => {
-      const accountRef = doc(firestore, collections.accounts, delta.accountId);
-      return { accountRef, delta, snapshot: await dbTransaction.get(accountRef) };
-    }));
-    snapshots.forEach(({ accountRef, delta, snapshot }) => {
-      if (!snapshot.exists()) throw new Error("Conta nao encontrada.");
-      dbTransaction.update(accountRef, {
-        currentBalanceInCents: (snapshot.data().currentBalanceInCents as number) + delta.deltaInCents,
-        updatedAt: now,
+    const now = Timestamp.now();
+    if (!existing.exists()) {
+      const input = {
+        amountInCents: recurrence.amountInCents,
+        type: recurrence.type,
+        categoryId: recurrence.categoryId,
+        accountId: recurrence.accountId ?? "",
+        status: recurrence.requiresConfirmation ? "PLANNED" : "SETTLED",
+        date: recurrence.requiresConfirmation ? occurrenceDate : today,
+        plannedDate: occurrenceDate,
+        description: recurrence.description,
+      } as const;
+      await applyTransactionEffects(dbTransaction, db, userId, undefined, input);
+      dbTransaction.set(transactionRef, {
+        ...toFirestorePayload(userId, input, now),
+        recurringTransactionId: recurrence.id,
+        occurrenceKey: toSaoPauloDateKey(occurrenceDate),
+        createdAt: now,
       });
-    });
-    applyMonthlySummaryDelta(dbTransaction, userId, input);
-    dbTransaction.set(transactionRef, {
-      userId,
-      amountInCents: input.amountInCents,
-      type: input.type,
-      categoryId: input.categoryId,
-      accountId: input.accountId,
-      date: Timestamp.fromDate(input.date),
-      description: input.description?.trim() || null,
-      recurringTransactionId: recurrence.id,
-      occurrenceKey: toSaoPauloDateKey(occurrenceDate),
-      createdAt: now,
-      updatedAt: now,
-    });
+    }
+    dbTransaction.update(recurrenceRef, advanceOccurrence(recurrence, occurrenceDate, now));
+    return true;
   });
 }
 
-async function processCardOccurrence(userId: string, recurrence: RecurringTransaction, occurrenceDate: Date, cards: CreditCard[], categories: Category[]) {
+async function processCardOccurrence(userId: string, recurrenceId: string, occurrenceDate: Date, cards: CreditCard[], categories: Category[]) {
+  const ref = doc(firestore, collections.recurringTransactions, recurrenceId).withConverter(recurringConverter);
+  const recurrence = (await getDoc(ref)).data();
+  if (!matchesOccurrence(recurrence, userId, occurrenceDate, "CARD")) return false;
   try {
     await createCardPurchase(userId, {
       cardId: recurrence.cardId ?? "",
@@ -248,9 +245,14 @@ async function processCardOccurrence(userId: string, recurrence: RecurringTransa
       idempotencyKey: buildRecurringOccurrenceId(recurrence.id, occurrenceDate),
     }, cards, categories);
   } catch (error) {
-    if (error instanceof Error && error.message.includes("ja foi registrada")) return;
-    throw error;
+    if (!(error instanceof Error && error.message.includes("ja foi registrada"))) throw error;
   }
+  return runTransaction(firestore, async (transaction) => {
+    const latest = (await transaction.get(ref)).data();
+    if (!matchesOccurrence(latest, userId, occurrenceDate, "CARD")) return false;
+    transaction.update(ref, advanceOccurrence(latest, occurrenceDate, Timestamp.now()));
+    return true;
+  });
 }
 
 function validateRecurringInput(input: RecurringTransactionInput) {

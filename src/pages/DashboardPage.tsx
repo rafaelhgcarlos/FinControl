@@ -11,6 +11,7 @@ import { PageHeader } from "../components/PageHeader";
 import { PeriodFilter } from "../components/PeriodFilter";
 import * as Accordion from "@radix-ui/react-accordion";
 import { BalancePanel } from "../components/BalancePanel";
+import { TransactionStatusBadge } from "../components/TransactionStatusActions";
 import { useAuth } from "../contexts/AuthContext";
 import { ThemeSwitcher } from "../features/preferences/components/ThemeSwitcher";
 import { getDefaultDashboardPeriod, getFinancialAnalytics, resolvePeriod, type DashboardPeriod, type FinancialAnalytics, type PeriodPreset } from "../services/analyticsService";
@@ -83,6 +84,17 @@ export function DashboardPage() {
           </section>
 
           <FinancialRadar analytics={analytics} />
+
+          <CompactList title="Compromissos em aberto" empty={<p className="text-sm text-muted-foreground">Nenhum lançamento previsto.</p>}>
+            {analytics.openTransactions.map((transaction) => (
+              <Link key={transaction.id} className="flex items-center gap-2 rounded-control px-2 hover:bg-surface-subtle" to="/app/transactions?status=PLANNED">
+                <div className="min-w-0 flex-1">
+                  <Row label={transaction.description || (transaction.type === "INCOME" ? "Receita" : transaction.type === "EXPENSE" ? "Despesa" : "Transferência")} detail={formatDatePtBr(transaction.plannedDate ?? transaction.date)} value={formatCurrencyFromCents(transaction.amountInCents)} />
+                </div>
+                <TransactionStatusBadge transaction={transaction} />
+              </Link>
+            ))}
+          </CompactList>
 
           <section className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
             <CompactList title="Contas" empty={<EmptyState action={<Button asChild><Link to="/app/accounts">Gerenciar contas</Link></Button>} className="mt-0" description="Cadastre ou reative uma conta para acompanhar seus saldos." icon={<Landmark className="h-5 w-5" />} size="compact" title="Nenhuma conta ativa" />}>

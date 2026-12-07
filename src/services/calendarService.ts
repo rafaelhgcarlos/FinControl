@@ -4,8 +4,11 @@ import { firestore } from "../firebase/config";
 import type { CardInstallment, CardInvoice } from "../types/creditCard";
 import type { RecurringTransaction } from "../types/recurringTransaction";
 import type { Transaction } from "../types/transaction";
+import { transactionSituation } from "../business/transactionLifecycle";
 import { advanceRecurringDate, toSaoPauloDateKey } from "./recurringTransactionsService";
 import { createConverter } from "./firestoreConverters";
+
+export { saoPauloMonthRange } from "../utils/date";
 
 export type CalendarEventKind = "TRANSACTION" | "INVOICE" | "INSTALLMENT" | "RECURRENCE";
 export type CalendarEvent = {
@@ -15,8 +18,9 @@ export type CalendarEvent = {
   kind: CalendarEventKind;
   title: string;
   amountInCents: number;
-  direction: "INCOME" | "EXPENSE";
+  direction: Transaction["type"];
   status?: string;
+  transaction?: Transaction;
 };
 
 const transactionConverter = createConverter<Transaction>();
@@ -28,7 +32,7 @@ export async function listCalendarEvents(userId: string, startDate: Date, endDat
   if (endDate < startDate) throw new Error("Intervalo de calendario invalido.");
   const range = [where("userId", "==", userId)];
   const [transactionsSnapshot, invoicesSnapshot, installmentsSnapshot, recurrencesSnapshot] = await Promise.all([
-    getDocs(query(collection(firestore, collections.transactions).withConverter(transactionConverter), ...range, where("date", ">=", Timestamp.fromDate(startDate)), where("date", "<=", Timestamp.fromDate(endDate)), orderBy("date", "asc"), limit(500))),
+    getDocs(query(collection(firestore, collections.transactions).withConverter(transactionConverter), ...range, where("date", ">=", Timestamp.fromDate(startDate)), where("date", "<=", Timestamp.fromDate(endDate)), orderBy("date", "desc"), limit(500))),
     getDocs(query(collection(firestore, collections.cardInvoices).withConverter(invoiceConverter), ...range, where("dueDate", ">=", Timestamp.fromDate(startDate)), where("dueDate", "<=", Timestamp.fromDate(endDate)), orderBy("dueDate", "asc"), limit(200))),
     getDocs(query(collection(firestore, collections.cardInstallments).withConverter(installmentConverter), ...range, where("dueDate", ">=", Timestamp.fromDate(startDate)), where("dueDate", "<=", Timestamp.fromDate(endDate)), orderBy("dueDate", "asc"), limit(500))),
     getDocs(query(collection(firestore, collections.recurringTransactions).withConverter(recurrenceConverter), ...range, where("nextOccurrenceDate", "<=", Timestamp.fromDate(endDate)), orderBy("nextOccurrenceDate", "asc"), limit(200))),
@@ -40,19 +44,19 @@ export async function listCalendarEvents(userId: string, startDate: Date, endDat
 }
 
 export function buildCalendarEvents(transactions: Transaction[], invoices: CardInvoice[], installments: CardInstallment[], recurrences: RecurringTransaction[], startDate: Date, endDate: Date) {
-  const events: CalendarEvent[] = transactions.filter((item) => item.type !== "TRANSFER").map((item) => ({
+  const events: CalendarEvent[] = transactions.map((item) => ({
     id: `transaction_${item.id}`, date: item.date, dateKey: toSaoPauloDateKey(item.date), kind: "TRANSACTION",
-    title: item.description || (item.type === "INCOME" ? "Receita" : "Despesa"), amountInCents: item.amountInCents,
-    direction: item.type === "INCOME" ? "INCOME" : "EXPENSE", status: "REALIZED",
+    title: item.description || (item.type === "INCOME" ? "Receita" : item.type === "EXPENSE" ? "Despesa" : "Transferência"),
+    amountInCents: item.amountInCents, direction: item.type, status: transactionSituation(item), transaction: item,
   }));
   events.push(...invoices.map((item) => ({ id: `invoice_${item.id}`, date: item.dueDate, dateKey: toSaoPauloDateKey(item.dueDate), kind: "INVOICE" as const, title: "Vencimento da fatura", amountInCents: Math.max(0, item.totalInCents - item.paidInCents), direction: "EXPENSE" as const, status: item.status })));
   events.push(...installments.map((item) => ({ id: `installment_${item.id}`, date: item.dueDate, dateKey: toSaoPauloDateKey(item.dueDate), kind: "INSTALLMENT" as const, title: `${item.description} (${item.installmentNumber}/${item.installmentsCount})`, amountInCents: item.amountInCents, direction: "EXPENSE" as const, status: item.status })));
 
-  const realized = new Set(transactions.filter((item) => item.recurringTransactionId).map((item) => `${item.recurringTransactionId}_${toSaoPauloDateKey(item.date)}`));
+  const materialized = new Set(transactions.filter((item) => item.recurringTransactionId).map((item) => `${item.recurringTransactionId}_${item.occurrenceKey ?? toSaoPauloDateKey(item.plannedDate ?? item.date)}`));
   for (const recurrence of recurrences) {
     for (const date of resolveRecurringOccurrencesInRange(recurrence, startDate, endDate)) {
       const key = `${recurrence.id}_${toSaoPauloDateKey(date)}`;
-      if (realized.has(key)) continue;
+      if (materialized.has(key)) continue;
       events.push({ id: `recurrence_${key}`, date, dateKey: toSaoPauloDateKey(date), kind: "RECURRENCE", title: recurrence.description, amountInCents: recurrence.amountInCents, direction: recurrence.type, status: "EXPECTED" });
     }
   }
@@ -80,10 +84,4 @@ export function groupCalendarEventsByDate(events: CalendarEvent[]) {
     (groups[event.dateKey] ??= []).push(event);
     return groups;
   }, {});
-}
-
-export function saoPauloMonthRange(year: number, monthIndex: number) {
-  const month = String(monthIndex + 1).padStart(2, "0");
-  const next = monthIndex === 11 ? `${year + 1}-01` : `${year}-${String(monthIndex + 2).padStart(2, "0")}`;
-  return { startDate: new Date(`${year}-${month}-01T00:00:00-03:00`), endDate: new Date(new Date(`${next}-01T00:00:00-03:00`).getTime() - 1) };
 }

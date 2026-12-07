@@ -32,6 +32,11 @@ import { rebuildMonthlySummaries } from "../services/monthlySummariesService";
 import { calculateAccountBalance } from "../services/accountsService";
 import { confirmLegacyReview, loadLegacyReview, prepareLegacyReview, previewLegacyReview } from "../services/legacyReviewService";
 import { getPeriodAnalytics, resolvePeriod } from "../services/analyticsService";
+import { createCardPurchase, listInstallments, listInvoices } from "../features/cards/services/cardsService";
+import { payInvoice, reverseCardPayment } from "../features/cards/services/cardPaymentsService";
+import { listCardPaymentsInPeriod } from "../features/cards/services/cardsQueriesService";
+import { saveInvoicePaymentPlan } from "../features/cards/services/invoicePaymentPlansService";
+import { listCalendarEvents, saoPauloMonthRange } from "../services/calendarService";
 import type { Account } from "../types/account";
 import type { Category } from "../types/category";
 import type { CreditCard } from "../types/creditCard";
@@ -111,6 +116,105 @@ function transactionData(userId = userA) {
     categoryId: "category-a",
   };
 }
+
+it("consolida faturas de fevereiro, reserva, paga e estorna uma única vez", async () => {
+  const db = authedDb(userA);
+  testFirestore.db = db;
+  const cardA = { ...cardData(userA), name: "Principal", limitInCents: 210000, closingDay: 10, dueDay: 20, status: "ACTIVE" as const };
+  const cardB = { ...cardData(userA), name: "Secundário", closingDay: 25, dueDay: 31, status: "ACTIVE" as const };
+  const receivingDate = Timestamp.fromDate(new Date("2027-02-15T12:00:00-03:00"));
+  const accountRef = doc(db, "accounts", "account-a");
+  await Promise.all([
+    setDoc(accountRef, { ...accountData(), initialBalanceInCents: 100000, currentBalanceInCents: 100000 }),
+    setDoc(doc(db, "categories", "category-a"), categoryData()),
+    setDoc(doc(db, "categories", "category-income"), { ...categoryData(), type: "INCOME" }),
+    setDoc(doc(db, "cards", "principal"), cardA),
+    setDoc(doc(db, "cards", "secundario"), cardB),
+  ]);
+  await setDoc(doc(db, "transactions", "income"), {
+    ...transactionData(), type: "INCOME", categoryId: "category-income", amountInCents: 50000,
+    description: "Recebimento de fevereiro", date: receivingDate, plannedDate: receivingDate, effectiveDate: null, status: "PLANNED",
+  });
+  const cards: CreditCard[] = [
+    { ...cardA, id: "principal", createdAt: now.toDate(), updatedAt: now.toDate() },
+    { ...cardB, id: "secundario", createdAt: now.toDate(), updatedAt: now.toDate() },
+  ];
+  const categories: Category[] = [{ ...categoryData(), id: "category-a", createdAt: now.toDate(), updatedAt: now.toDate(), type: "EXPENSE", status: "ACTIVE" }];
+  async function purchase(id: string, amountInCents: number, start: string, installmentsCount = 1, cardId = "principal") {
+    const date = new Date(start);
+    await createCardPurchase(userA, {
+      cardId, categoryId: "category-a", description: id, amountInCents, purchaseDate: date,
+      firstInstallmentDate: date, installmentsCount, idempotencyKey: id,
+    }, cards, categories);
+  }
+  await purchase("curso", 180000, "2027-01-05T12:00:00-03:00", 6);
+  await purchase("livros", 10000, "2027-02-03T12:00:00-03:00");
+  await purchase("mercado", 20000, "2027-02-04T12:00:00-03:00");
+  await purchase("cinema", 5000, "2027-02-04T12:00:00-03:00", 1, "secundario");
+
+  const invoiceId = "principal_2027-02";
+  const invoiceRef = doc(db, "cardInvoices", invoiceId);
+  const { startDate, endDate } = saoPauloMonthRange(2027, 1);
+  async function commitments() {
+    return (await listCalendarEvents(userA, startDate, endDate)).filter((item) => item.kind === "INVOICE");
+  }
+  async function expectAmounts(balance: number, paid: number, open: number) {
+    expect((await getDoc(accountRef)).data()?.currentBalanceInCents).toBe(balance);
+    expect((await getDoc(invoiceRef)).data()?.paidInCents).toBe(paid);
+    expect((await commitments()).find((item) => item.invoiceId === invoiceId)?.amountInCents).toBe(open || undefined);
+  }
+
+  expect(await commitments()).toMatchObject([
+    { title: "Principal", dateKey: "2027-02-20", amountInCents: 60000, invoiceId },
+    { title: "Secundário", dateKey: "2027-02-28", amountInCents: 5000 },
+  ]);
+  const installments = await listInstallments(userA, "principal");
+  expect(installments.filter((item) => item.invoiceId === invoiceId).map(({ amountInCents }) => amountInCents).sort()).toEqual([10000, 20000, 30000]);
+  const course = installments.filter(({ description }) => description === "curso");
+  expect(course.map(({ invoiceId }) => invoiceId)).toEqual(["principal_2027-01", "principal_2027-02", "principal_2027-03", "principal_2027-04", "principal_2027-05", "principal_2027-06"]);
+  expect(course[1]).toMatchObject({ installmentNumber: 2, installmentsCount: 6 });
+
+  await saveInvoicePaymentPlan(userA, invoiceId, { incomeTransactionId: "income", amountInCents: 20000 });
+  await expectAmounts(100000, 0, 60000);
+  expect(await commitments()).toHaveLength(2);
+  expect((await commitments())[0]).toMatchObject({ dateKey: "2027-02-20", reservation: { date: receivingDate.toDate(), amountInCents: 20000 } });
+  expect((await getDocs(query(collection(db, "cardPayments"), where("userId", "==", userA)))).size).toBe(0);
+
+  const request = { operationId: "agenda-partial", invoiceId, accountId: "account-a", amountInCents: 20000 };
+  expect(await Promise.all([payInvoice(userA, request), payInvoice(userA, request)])).toEqual(["paid", "paid"]);
+  await expectAmounts(80000, 20000, 40000);
+  expect((await commitments())[0].reservation?.amountInCents).toBe(0);
+  expect(await payInvoice(userA, request)).toBe("paid");
+  await expectAmounts(80000, 20000, 40000);
+  const paymentRef = doc(db, "cardPayments", `invoice-payment_${request.operationId}`);
+  await assertFails(deleteDoc(paymentRef));
+  const payment = (await getDoc(paymentRef)).data();
+  expect(payment).toMatchObject({ userId: userA, cardId: "principal", invoiceId, accountId: "account-a", amountInCents: 20000 });
+  await assertFails(updateDoc(paymentRef, { reversedAt: now, updatedAt: now }));
+  await assertFails(getDoc(doc(authedDb(userB), "cardPayments", paymentRef.id)));
+
+  const cardRef = doc(db, "cards", "principal");
+  expect((await getDoc(cardRef)).data()?.committedLimitInCents).toBe(190000);
+  await purchase("limite-liberado", 20000, "2027-08-04T12:00:00-03:00");
+  await assertFails(updateDoc(cardRef, { committedLimitInCents: 230000, updatedAt: now }));
+  expect((await Promise.all([reverseCardPayment(userA, paymentRef.id), reverseCardPayment(userA, paymentRef.id)])).sort()).toEqual([false, true]);
+  expect((await getDoc(cardRef)).data()?.committedLimitInCents).toBe(230000);
+  expect(await payInvoice(userA, request)).toBe("reversed");
+  await expectAmounts(100000, 0, 60000);
+  expect((await commitments())[0].reservation?.amountInCents).toBe(20000);
+  expect((await getDoc(paymentRef)).data()).toMatchObject({ ...payment, reversedAt: expect.any(Timestamp), updatedAt: expect.any(Timestamp) });
+  await assertFails(deleteDoc(paymentRef));
+  expect(await listCardPaymentsInPeriod(userA, new Date("2000-01-01T00:00:00Z"), new Date("2099-01-01T00:00:00Z"), "server")).toEqual([]);
+
+  await saveInvoicePaymentPlan(userA, invoiceId, null);
+  expect((await getDoc(invoiceRef)).data()?.paymentPlan).toBeUndefined();
+  expect((await commitments())[0]).toMatchObject({ dateKey: "2027-02-20" });
+  const full = { ...request, operationId: "agenda-full", amountInCents: 60000 };
+  expect(await payInvoice(userA, full)).toBe("paid");
+  expect(await payInvoice(userA, full)).toBe("paid");
+  await expectAmounts(40000, 60000, 0);
+  expect((await listInvoices(userA, "principal")).find(({ id }) => id === invoiceId)?.status).toBe("PAID");
+}, 35000);
 
 describe("relatórios por período", () => {
   const start = new Date("2026-01-28T12:00:00-03:00");

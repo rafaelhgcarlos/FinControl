@@ -181,14 +181,13 @@ service cloud.firestore {
 
     function validCard() {
       let required = ['userId', 'createdAt', 'updatedAt', 'name', 'limitInCents', 'committedLimitInCents', 'closingDay', 'dueDay', 'color', 'status'];
-      let optional = ['id', 'institution', 'lastFour', 'brand'];
+      let optional = ['id', 'institution', 'lastFour', 'brand', 'lastReversedPaymentId'];
       return commonPrivateCreateFields(required, optional)
         && request.resource.data.name is string
         && request.resource.data.limitInCents is int
         && request.resource.data.limitInCents > 0
         && request.resource.data.committedLimitInCents is int
         && request.resource.data.committedLimitInCents >= 0
-        && request.resource.data.committedLimitInCents <= request.resource.data.limitInCents
         && request.resource.data.closingDay is int
         && request.resource.data.closingDay >= 1
         && request.resource.data.closingDay <= 31
@@ -199,7 +198,18 @@ service cloud.firestore {
         && request.resource.data.status in ['ACTIVE', 'ARCHIVED']
         && (!('institution' in request.resource.data) || request.resource.data.institution is string || request.resource.data.institution == null)
         && (!('lastFour' in request.resource.data) || request.resource.data.lastFour is string || request.resource.data.lastFour == null)
-        && (!('brand' in request.resource.data) || request.resource.data.brand in ['VISA', 'MASTERCARD', 'ELO', 'AMEX', 'HIPERCARD', 'OTHER']);
+        && (!('brand' in request.resource.data) || request.resource.data.brand in ['VISA', 'MASTERCARD', 'ELO', 'AMEX', 'HIPERCARD', 'OTHER'])
+        && (!('lastReversedPaymentId' in request.resource.data) || request.resource.data.lastReversedPaymentId is string);
+    }
+
+    function restoresCardLimit(cardId) {
+      let paymentId = request.resource.data.lastReversedPaymentId;
+      let paymentPath = /databases/$(database)/documents/cardPayments/$(paymentId);
+      let payment = get(paymentPath).data;
+      return payment.userId == request.auth.uid && payment.cardId == cardId
+        && !('reversedAt' in payment)
+        && getAfter(paymentPath).data.reversedAt is timestamp
+        && request.resource.data.committedLimitInCents == resource.data.committedLimitInCents + payment.amountInCents;
     }
 
     function validCardPurchase() {
@@ -240,7 +250,7 @@ service cloud.firestore {
 
     function validCardInvoice() {
       let required = ['userId', 'createdAt', 'updatedAt', 'cardId', 'cycleKey', 'totalInCents', 'paidInCents', 'closingDate', 'dueDate', 'status'];
-      let optional = ['id'];
+      let optional = ['id', 'paymentPlan'];
       return commonPrivateCreateFields(required, optional)
         && request.resource.data.cardId is string
         && request.resource.data.cycleKey is string
@@ -251,7 +261,30 @@ service cloud.firestore {
         && request.resource.data.paidInCents <= request.resource.data.totalInCents
         && request.resource.data.closingDate is timestamp
         && request.resource.data.dueDate is timestamp
-        && request.resource.data.status in ['OPEN', 'CLOSED', 'PAID', 'OVERDUE'];
+        && request.resource.data.status in ['OPEN', 'CLOSED', 'PAID', 'OVERDUE']
+        && (!('paymentPlan' in request.resource.data) || validInvoicePaymentPlan(request.resource.data.paymentPlan));
+    }
+
+    function validInvoicePaymentPlan(plan) {
+      return plan is map
+        && plan.keys().hasAll(['incomeTransactionId', 'amountInCents', 'paidInCentsAtPlanning'])
+        && plan.keys().hasOnly(['incomeTransactionId', 'amountInCents', 'paidInCentsAtPlanning'])
+        && plan.incomeTransactionId is string
+        && plan.amountInCents is int
+        && plan.amountInCents > 0
+        && plan.paidInCentsAtPlanning is int
+        && plan.paidInCentsAtPlanning >= 0;
+    }
+
+    function invoicePlanUsesOwnedIncome(data) {
+      let plan = data.paymentPlan;
+      let income = get(/databases/$(database)/documents/transactions/$(plan.incomeTransactionId)).data;
+      return income.userId == request.auth.uid
+        && income.type == 'INCOME' && income.get('status', 'SETTLED') != 'CANCELED'
+        && income.date < data.dueDate
+        && plan.amountInCents <= income.amountInCents
+        && plan.amountInCents <= data.totalInCents - data.paidInCents
+        && plan.paidInCentsAtPlanning == data.paidInCents;
     }
 
     function validCardPayment() {
@@ -264,6 +297,17 @@ service cloud.firestore {
         && request.resource.data.amountInCents is int
         && request.resource.data.amountInCents > 0
         && request.resource.data.paidAt is timestamp;
+    }
+
+    function paymentReversalRestoresBalances(payment) {
+      let account = /databases/$(database)/documents/accounts/$(payment.accountId);
+      let invoice = /databases/$(database)/documents/cardInvoices/$(payment.invoiceId);
+      let previousAccount = get(account).data;
+      let previousInvoice = get(invoice).data;
+      return previousAccount.userId == request.auth.uid
+        && previousInvoice.userId == request.auth.uid && previousInvoice.cardId == payment.cardId
+        && getAfter(account).data.currentBalanceInCents == previousAccount.currentBalanceInCents + payment.amountInCents
+        && getAfter(invoice).data.paidInCents == previousInvoice.paidInCents - payment.amountInCents;
     }
 
     function cardBelongsToUser(cardId) {
@@ -496,8 +540,13 @@ service cloud.firestore {
 
     match /cards/{documentId} {
       allow read: if ownsExistingResource();
-      allow create: if ownsIncomingResource() && validCard();
-      allow update: if ownsExistingResource() && ownsIncomingResource() && userIdUnchanged() && validCard();
+      allow create: if ownsIncomingResource() && validCard()
+        && request.resource.data.committedLimitInCents <= request.resource.data.limitInCents;
+      // Um estorno pode recompor o limite usado após novas compras.
+      allow update: if ownsExistingResource() && ownsIncomingResource() && userIdUnchanged() && validCard()
+        && (request.resource.data.committedLimitInCents <= request.resource.data.limitInCents
+          || (request.resource.data.limitInCents == resource.data.limitInCents
+            && (request.resource.data.committedLimitInCents <= resource.data.committedLimitInCents || restoresCardLimit(documentId))));
       allow delete: if ownsExistingResource();
     }
 
@@ -540,19 +589,34 @@ service cloud.firestore {
       allow get: if signedIn()
         && (!exists(/databases/$(database)/documents/cardInvoices/$(documentId)) || ownsExistingResource());
       allow list: if ownsExistingResource();
-      allow create: if ownsIncomingResource() && validCardInvoice() && cardBelongsToUser(request.resource.data.cardId);
-      allow update: if ownsExistingResource() && ownsIncomingResource() && userIdUnchanged() && validCardInvoice() && cardBelongsToUser(request.resource.data.cardId);
+      allow create: if ownsIncomingResource() && validCardInvoice() && cardBelongsToUser(request.resource.data.cardId)
+        && (!('paymentPlan' in request.resource.data) || invoicePlanUsesOwnedIncome(request.resource.data));
+      allow update: if ownsExistingResource() && ownsIncomingResource() && userIdUnchanged() && validCardInvoice() && cardBelongsToUser(request.resource.data.cardId)
+        && (!('paymentPlan' in request.resource.data)
+          || !request.resource.data.diff(resource.data).affectedKeys().hasAny(['paymentPlan'])
+          || invoicePlanUsesOwnedIncome(request.resource.data));
       allow delete: if ownsExistingResource();
     }
 
     match /cardPayments/{documentId} {
-      allow read: if ownsExistingResource();
+      allow get: if signedIn()
+        && (!exists(/databases/$(database)/documents/cardPayments/$(documentId)) || ownsExistingResource());
+      allow list: if ownsExistingResource();
       allow create: if ownsIncomingResource()
         && validCardPayment()
         && cardBelongsToUser(request.resource.data.cardId)
         && accountBelongsToUser(request.resource.data.accountId);
-      allow update: if false;
-      allow delete: if ownsExistingResource();
+      allow update: if ownsExistingResource()
+        && !('reversedAt' in resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['reversedAt', 'updatedAt'])
+        && request.resource.data.reversedAt is timestamp
+        && request.resource.data.updatedAt is timestamp
+        && paymentReversalRestoresBalances(resource.data);
+      // As confirmações e estornos guardam a chave usada em novos envios.
+      // A exclusão da conta remove as faturas antes de limpar estes registros.
+      allow delete: if ownsExistingResource()
+        && ((!documentId.matches('invoice-payment_.*') && !('reversedAt' in resource.data))
+          || !exists(/databases/$(database)/documents/cardInvoices/$(resource.data.invoiceId)));
     }
 
     match /{collectionName}/{documentId} {

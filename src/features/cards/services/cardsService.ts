@@ -35,7 +35,7 @@ const cardConverter = createConverter<CreditCard>();
 const purchaseConverter = createConverter<CardPurchase>();
 const installmentConverter = createConverter<CardInstallment>();
 const invoiceConverter = createConverter<CardInvoice>();
-export { deleteCardPayment, payInvoice } from "./cardPaymentsService";
+export { payInvoice, reverseCardPayment } from "./cardPaymentsService";
 export {
   archiveCard,
   createCard,
@@ -650,7 +650,7 @@ function applyInvoiceDeltas(
     const cycleKey = invoiceRef.id.replace(`${card.id}_`, "");
     const [year, month] = cycleKey.split("-").map(Number);
     const dates = buildInvoiceDates(
-      new Date(year, month - 1, 1),
+      new Date(Date.UTC(year, month - 1, 1, 12)),
       card.closingDay,
       card.dueDay,
     );
@@ -699,7 +699,7 @@ function buildInvoicePayloads(
     const cycleKey = invoiceId.replace(`${card.id}_`, "");
     const [year, month] = cycleKey.split("-").map(Number);
     const dates = buildInvoiceDates(
-      new Date(year, month - 1, 1),
+      new Date(Date.UTC(year, month - 1, 1, 12)),
       card.closingDay,
       card.dueDay,
     );

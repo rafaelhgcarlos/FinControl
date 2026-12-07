@@ -81,6 +81,16 @@ A suíte `npm run test:e2e` prepara esses exemplos no emulador em `e2e/reports.s
 
 Antes de publicar a aplicação, disponibilize o índice de `cardPayments` por usuário e data de pagamento descrito em `firestore.indexes.json`. Confira o estado `READY` com `firebase firestore:indexes --pretty`.
 
+### Faturas na agenda de caixa
+
+Abra **Calendário financeiro → Faturas em aberto** e escolha o cartão. A agenda lista as faturas do mês pelo vencimento e mostra o restante de cada uma. O detalhe exibe o total, os pagamentos e as parcelas que pertencem à fatura selecionada.
+
+1. No detalhe, escolha **Vincular a recebimento**, selecione o mês e uma receita anterior ao vencimento, informe o valor e pressione **Salvar reserva**. A agenda mostra **Separar em** e **Vence em** no mesmo compromisso. **Planejar pelo vencimento** retira o vínculo. Essas opções preservam o saldo da conta e o restante da fatura.
+2. Use **Pagar fatura**, selecione a conta pagadora, informe o valor e confirme. O saldo da conta, o valor devido e o limite do cartão são atualizados juntos. Se a conexão cair, abra a mesma fatura no mesmo navegador e escolha **Retomar pagamento**.
+3. Em **Pagamentos da fatura**, escolha **Estornar pagamento** e confirme. O valor volta para a conta pagadora e para o restante da fatura. O histórico mantém o pagamento marcado como estornado.
+
+O teste `e2e/invoice-agenda.spec.ts` prepara dois cartões no emulador em fevereiro de 2027. Na fatura principal, confira os três itens de R$ 100, R$ 200 e R$ 300. Reserve R$ 200 para o dia 15 e confira o vencimento no dia 20. Registre o pagamento parcial e compare o saldo de R$ 800 e os R$ 400 em aberto. Após o estorno, confira R$ 1.000 na conta e R$ 600 em aberto.
+
 ### Administracao no plano Spark
 
 O papel administrativo nao pode ser concedido pelo cliente. Para promover um usuario, crie manualmente pelo Console do Firebase o documento `admins/{uid}` com `active: true` e `createdAt` como timestamp. As Security Rules permitem que o usuario leia somente a propria associacao e impedem criacao ou alteracao pelo aplicativo.

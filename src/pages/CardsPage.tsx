@@ -10,6 +10,10 @@ import { CardDetailView, CardNotFound, type CardTab } from "../features/cards/co
 import { CardFormModal, ConfirmActionModal, PaymentFormModal, PurchaseFormModal } from "../features/cards/components/CardForms";
 import { CardsOverview } from "../features/cards/components/CardsOverview";
 import { defaultInvoiceView, type InvoiceViewState } from "../features/cards/cardViewUtils";
+import { readPendingInvoicePayment, submitConfirmedInvoicePayment } from "../features/cards/pendingInvoicePayment";
+import { invoiceOpenAmount } from "../features/cards/services/cardsCalculations";
+import type { InvoicePaymentRequest } from "../features/cards/services/cardPaymentsService";
+import { loadInvoiceReservations, type InvoiceReservation } from "../features/cards/services/invoicePaymentPlansService";
 import { useActionLock } from "../hooks/useActionLock";
 import { listAccounts } from "../services/accountsService";
 import { listCategories } from "../services/categoriesService";
@@ -18,7 +22,6 @@ import {
   createCard,
   createCardPurchase,
   deleteCardInvoice,
-  deleteCardPayment,
   deleteCardPurchase,
   deleteUnusedCard,
   listCardPayments,
@@ -26,7 +29,7 @@ import {
   listInstallments,
   listInvoices,
   listPurchases,
-  payInvoice,
+  reverseCardPayment,
   updateCard,
   updateCardPurchase,
   type CardPurchaseInput,
@@ -68,6 +71,7 @@ function CardsModulePage({ cardId, detail = false }: { cardId?: string; detail?:
   const [installments, setInstallments] = useState<Awaited<ReturnType<typeof listInstallments>>>([]);
   const [purchases, setPurchases] = useState<CardPurchase[]>([]);
   const [payments, setPayments] = useState<CardPayment[]>([]);
+  const [reservations, setReservations] = useState<ReadonlyMap<string, InvoiceReservation>>(new Map());
   const [accounts, setAccounts] = useState<Account[]>([]);
   const [categories, setCategories] = useState<Category[]>([]);
   const [cardForm, setCardForm] = useState<CreditCardInput>(initialCardForm);
@@ -81,22 +85,28 @@ function CardsModulePage({ cardId, detail = false }: { cardId?: string; detail?:
   const [activeTab, setActiveTab] = useState<CardTab>("invoice");
   const [loading, setLoading] = useState(true);
 
-  const loadData = useCallback(async () => {
+  const loadData = useCallback(async (showLoading = true) => {
     if (!user) return;
-    setLoading(true);
-    const [nextCards, nextInvoices, nextInstallments, nextPurchases, nextPayments, nextAccounts, nextCategories] = await Promise.all([
-      listCards(user.uid), listInvoices(user.uid), listInstallments(user.uid), listPurchases(user.uid),
-      listCardPayments(user.uid), listAccounts(user.uid), listCategories(user.uid),
-    ]);
-    setCards(nextCards);
-    setInvoices(nextInvoices);
-    setInstallments(nextInstallments);
-    setPurchases(nextPurchases);
-    setPayments(nextPayments);
-    setAccounts(nextAccounts);
-    setCategories(nextCategories);
-    setLoading(false);
-  }, [user]);
+    if (showLoading) setLoading(true);
+    try {
+      const [nextCards, nextInvoices, nextInstallments, nextPurchases, nextPayments, nextAccounts, nextCategories] = await Promise.all([
+        listCards(user.uid), listInvoices(user.uid, cardId), cardId ? listInstallments(user.uid, cardId) : [],
+        cardId ? listPurchases(user.uid, cardId) : [], cardId ? listCardPayments(user.uid, cardId) : [],
+        listAccounts(user.uid), listCategories(user.uid),
+      ]);
+      const nextReservations = cardId ? await loadInvoiceReservations(nextInvoices) : new Map();
+      setCards(nextCards);
+      setInvoices(nextInvoices);
+      setInstallments(nextInstallments);
+      setPurchases(nextPurchases);
+      setPayments(nextPayments);
+      setReservations(nextReservations);
+      setAccounts(nextAccounts);
+      setCategories(nextCategories);
+    } finally {
+      setLoading(false);
+    }
+  }, [cardId, user]);
 
   useEffect(() => {
     void loadData().catch((error) => {
@@ -144,7 +154,12 @@ function CardsModulePage({ cardId, detail = false }: { cardId?: string; detail?:
   }
 
   function openPayment(invoice: CardInvoice) {
-    setPaymentForm({ invoiceId: invoice.id, accountId: accounts.find((account) => account.status === "ACTIVE")?.id ?? "", amountInCents: invoice.totalInCents - invoice.paidInCents });
+    const pending = user && readPendingInvoicePayment(user.uid, invoice.id);
+    if (pending) {
+      requestPaymentConfirmation(pending, true);
+      return;
+    }
+    setPaymentForm({ invoiceId: invoice.id, accountId: accounts.find((account) => account.status === "ACTIVE")?.id ?? "", amountInCents: invoiceOpenAmount(invoice) });
     setModal("payment");
   }
 
@@ -175,13 +190,21 @@ function CardsModulePage({ cardId, detail = false }: { cardId?: string; detail?:
 
   function handlePaymentSubmit(event: FormEvent) {
     event.preventDefault();
+    requestPaymentConfirmation({ ...paymentForm, operationId: crypto.randomUUID() });
+  }
+
+  function requestPaymentConfirmation(request: InvoicePaymentRequest, resuming = false) {
     if (!user) return;
-    const invoice = invoices.find((item) => item.id === paymentForm.invoiceId);
-    const account = accounts.find((item) => item.id === paymentForm.accountId);
+    const invoice = invoices.find((item) => item.id === request.invoiceId);
+    const account = accounts.find((item) => item.id === request.accountId);
     setConfirmAction({
-      title: "Confirmar pagamento",
-      description: `Pagar ${formatCurrencyFromCents(paymentForm.amountInCents)} da fatura ${invoice?.cycleKey ?? ""} usando ${account?.name ?? "a conta selecionada"}? O valor será descontado da conta e o limite será liberado.`,
-      action: async () => { await payInvoice(user.uid, paymentForm.invoiceId, paymentForm.accountId, paymentForm.amountInCents, accounts); toast.success("Pagamento registrado."); await loadData(); },
+      title: resuming ? "Retomar pagamento" : "Confirmar pagamento",
+      description: `Pagar ${formatCurrencyFromCents(request.amountInCents)} da fatura ${invoice?.cycleKey ?? ""} usando ${account?.name ?? "a conta selecionada"}? O valor será descontado da conta e o limite será liberado.`,
+      action: async () => {
+        const result = await submitConfirmedInvoicePayment(user.uid, request);
+        toast.success(result === "reversed" ? "Este pagamento já foi estornado." : "Pagamento registrado.");
+        await loadData(false);
+      },
     });
     setModal("confirm");
   }
@@ -203,7 +226,17 @@ function CardsModulePage({ cardId, detail = false }: { cardId?: string; detail?:
     setModal("confirm");
   }
   function requestDeletePayment(payment: CardPayment) {
-    setConfirmAction({ title: "Remover pagamento", description: `Remover o pagamento de ${formatCurrencyFromCents(payment.amountInCents)}? O saldo voltará para a conta, a fatura será reaberta e o limite do cartão será comprometido novamente.`, action: async () => { if (!user) return; await deleteCardPayment(user.uid, payment.id); toast.success("Pagamento removido."); await loadData(); } });
+    const accountName = accounts.find((account) => account.id === payment.accountId)?.name ?? "conta pagadora";
+    setConfirmAction({
+      title: "Estornar pagamento",
+      description: `Devolver ${formatCurrencyFromCents(payment.amountInCents)} para ${accountName}? O valor voltará a ficar em aberto na fatura.`,
+      action: async () => {
+        if (!user) return;
+        const changed = await reverseCardPayment(user.uid, payment.id);
+        toast.success(changed ? "Pagamento estornado." : "Este pagamento já foi estornado.");
+        await loadData(false);
+      },
+    });
     setModal("confirm");
   }
 
@@ -221,10 +254,13 @@ function CardsModulePage({ cardId, detail = false }: { cardId?: string; detail?:
 
   const pageTitle = selectedCard?.name ?? (detail ? "Cartão não encontrado" : "Cartões");
   const pageDescription = selectedCard ? "Fatura atual, compras, parcelas e histórico do cartão selecionado." : detail ? "Não encontramos o cartão solicitado." : "Controle seus cartões sem misturar faturas de bancos diferentes.";
+  const agendaMonth = searchParams.get("agenda");
+  const agendaLink = agendaMonth && /^\d{4}-(0[1-9]|1[0-2])$/.test(agendaMonth)
+    ? `/app/calendar?${new URLSearchParams({ mes: agendaMonth })}` : undefined;
 
   return <>
     <PageHeader title={pageTitle} description={pageDescription} action={<div className="flex flex-wrap gap-2">
-      {detail ? <Button asChild variant="secondary"><Link to="/app/cards">Voltar</Link></Button> : null}
+      {detail ? <Button asChild variant="secondary"><Link to={agendaLink ?? "/app/cards"}>{agendaLink ? "Voltar à agenda" : "Voltar"}</Link></Button> : null}
       {selectedCard ? <Button disabled={actionsDisabled} variant="secondary" onClick={() => openPurchase(selectedCard.id)}><ReceiptText className="h-4 w-4" aria-hidden="true" />Nova compra</Button> : null}
       {!detail ? <Button disabled={actionsDisabled} onClick={() => openCardForm()}><Plus className="h-4 w-4" aria-hidden="true" />Novo cartão</Button> : null}
     </div>} />
@@ -233,7 +269,11 @@ function CardsModulePage({ cardId, detail = false }: { cardId?: string; detail?:
         installments={installments.filter((item) => item.cardId === selectedCard.id)} invoiceViews={invoiceViews} invoices={invoices.filter((item) => item.cardId === selectedCard.id)}
         onArchive={requestArchiveCard} onDeleteCard={requestDeleteCard} onEditCard={openCardForm} onEditPurchase={openEditPurchase} onPayInvoice={openPayment}
         onPurchase={openPurchase} onRemoveInvoice={requestDeleteInvoice} onRemovePayment={requestDeletePayment} onRemovePurchase={requestDeletePurchase}
-        onTabChange={setActiveTab} onViewChange={updateInvoiceView} payments={payments.filter((item) => item.cardId === selectedCard.id)} purchases={purchases.filter((item) => item.cardId === selectedCard.id)} />
+        onTabChange={setActiveTab} onViewChange={updateInvoiceView} payments={payments} purchases={purchases}
+        selectedInvoiceId={searchParams.get("invoice") ?? undefined}
+        onInvoiceSelect={(id) => setSearchParams((current) => { const next = new URLSearchParams(current); next.set("invoice", id); return next; }, { replace: true })}
+        onPlanSaved={() => loadData(false)} reservations={reservations}
+        hasPendingPayment={(invoiceId) => Boolean(user && readPendingInvoicePayment(user.uid, invoiceId))} />
     ) : <CardNotFound /> : (
       <CardsOverview actionsDisabled={actionsDisabled} cards={cards} invoices={invoices} totals={totals} onArchive={requestArchiveCard} onCreate={() => openCardForm()} onDelete={requestDeleteCard} onEdit={openCardForm} onPurchase={openPurchase} />
     )}

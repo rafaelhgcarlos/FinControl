@@ -5,6 +5,7 @@ import { Button } from "../../../components/Button";
 import { ActionMenu } from "../../../components/ui/ActionMenu";
 import type { CardInvoice, CreditCard } from "../../../types/creditCard";
 import { formatCurrencyFromCents } from "../../../utils/money";
+import { invoiceOpenAmount } from "../services/cardsCalculations";
 import { LimitUsage } from "./LimitUsage";
 
 export function CardVisual({ actionsDisabled = false, card, compact = false, currentInvoice, onArchive, onDelete, onEdit, onPurchase }: {
@@ -17,7 +18,7 @@ export function CardVisual({ actionsDisabled = false, card, compact = false, cur
   onEdit: (card: CreditCard) => void;
   onPurchase: (cardId?: string) => void;
 }) {
-  const remaining = Math.max(0, (currentInvoice?.totalInCents ?? 0) - (currentInvoice?.paidInCents ?? 0));
+  const remaining = currentInvoice ? invoiceOpenAmount(currentInvoice) : 0;
   return (
     <div className="overflow-hidden rounded-lg border border-slate-200 bg-white shadow-sm dark:border-slate-800 dark:bg-slate-900">
       <Link className="block" to={`/app/cards/${card.id}`}>

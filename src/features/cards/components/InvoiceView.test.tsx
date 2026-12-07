@@ -62,7 +62,7 @@ describe("InvoiceView", () => {
     const purchases = [purchase(1), purchase(2)];
     renderInvoice({ installments: [installment(1), installment(2, 2, 3)], purchases });
     expect(screen.getByRole("list", { name: "Ciclo da fatura" })).toBeInTheDocument();
-    expect(screen.queryByText("1/1")).not.toBeInTheDocument();
-    expect(screen.getByText("2/3")).toBeInTheDocument();
+    expect(screen.queryByText("1 de 1")).not.toBeInTheDocument();
+    expect(screen.getByText("2 de 3")).toBeInTheDocument();
   });
 });

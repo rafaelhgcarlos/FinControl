@@ -1,5 +1,4 @@
 import { CreditCard, ReceiptText } from "lucide-react";
-import { useState } from "react";
 import { Link } from "react-router-dom";
 import { Badge } from "../../../components/Badge";
 import { Button } from "../../../components/Button";
@@ -13,11 +12,13 @@ import { defaultInvoiceView, getCurrentInvoice, getInvoiceStatusLabel, getInvoic
 import { CardVisual } from "./CardVisual";
 import { InstallmentsList, PaymentsList, PurchasesList } from "./CardActivityLists";
 import { InvoiceView } from "./InvoiceView";
+import { InvoicePlanning } from "./InvoicePlanning";
 import { LimitUsage } from "./LimitUsage";
+import type { InvoiceReservation } from "../services/invoicePaymentPlansService";
 
 export type CardTab = "invoice" | "purchases" | "installments" | "history";
 
-export function CardDetailView({ accounts, actionsDisabled = false, activeTab, card, categories, installments, invoiceViews, invoices, onArchive, onDeleteCard, onEditCard, onEditPurchase, onPayInvoice, onPurchase, onRemoveInvoice, onRemovePayment, onRemovePurchase, onTabChange, onViewChange, payments, purchases }: {
+export function CardDetailView({ accounts, actionsDisabled = false, activeTab, card, categories, installments, invoiceViews, invoices, onArchive, onDeleteCard, onEditCard, onEditPurchase, onPayInvoice, onPurchase, onRemoveInvoice, onRemovePayment, onRemovePurchase, onTabChange, onViewChange, payments, purchases, selectedInvoiceId, onInvoiceSelect, onPlanSaved, reservations, hasPendingPayment }: {
   accounts: Account[];
   actionsDisabled?: boolean;
   activeTab: CardTab;
@@ -39,10 +40,15 @@ export function CardDetailView({ accounts, actionsDisabled = false, activeTab, c
   onViewChange: (invoiceId: string, patch: Partial<InvoiceViewState>) => void;
   payments: CardPayment[];
   purchases: CardPurchase[];
+  selectedInvoiceId?: string;
+  onInvoiceSelect: (id: string) => void;
+  onPlanSaved: () => Promise<void>;
+  reservations: ReadonlyMap<string, InvoiceReservation>;
+  hasPendingPayment: (invoiceId: string) => boolean;
 }) {
   const initialInvoice = getCurrentInvoice(card, invoices) ?? invoices[0];
-  const [selectedInvoiceId, setSelectedInvoiceId] = useState(initialInvoice?.id ?? "");
   const currentInvoice = invoices.find((invoice) => invoice.id === selectedInvoiceId) ?? initialInvoice;
+  const invoicePayments = payments.filter((payment) => payment.invoiceId === currentInvoice?.id);
   const tabs: Array<TabItem<CardTab>> = [{ value: "invoice", label: "Faturas" }, { value: "purchases", label: "Compras" }, { value: "installments", label: "Parcelas" }, { value: "history", label: "Histórico" }];
 
   return (
@@ -56,8 +62,21 @@ export function CardDetailView({ accounts, actionsDisabled = false, activeTab, c
         <div className="mt-4" role="tabpanel">
           {activeTab === "invoice" ? (
             <div className="space-y-4">
-              {invoices.length > 1 ? <InvoicePicker invoices={invoices} onSelect={setSelectedInvoiceId} selectedInvoiceId={currentInvoice?.id ?? ""} /> : null}
-              {currentInvoice ? <InvoiceView actionsDisabled={actionsDisabled} card={card} categories={categories} installments={installments} invoice={currentInvoice} invoiceView={invoiceViews[currentInvoice.id] ?? defaultInvoiceView} onEditPurchase={onEditPurchase} onPayInvoice={onPayInvoice} onRemoveInvoice={onRemoveInvoice} onRemovePurchase={onRemovePurchase} onViewChange={onViewChange} payments={payments.filter((payment) => payment.invoiceId === currentInvoice.id)} purchases={purchases} /> : <EmptyState action={<Button disabled={actionsDisabled} onClick={() => onPurchase(card.id)}>Registrar compra</Button>} description="Registre uma compra para criar a primeira fatura deste cartão." icon={<ReceiptText className="h-6 w-6" />} title="Nenhuma fatura" />}
+              {invoices.length > 1 ? <InvoicePicker invoices={invoices} onSelect={onInvoiceSelect} selectedInvoiceId={currentInvoice?.id ?? ""} /> : null}
+              {currentInvoice ? (
+                <InvoiceView actionsDisabled={actionsDisabled} card={card} categories={categories} installments={installments}
+                  invoice={currentInvoice} invoiceView={invoiceViews[currentInvoice.id] ?? defaultInvoiceView}
+                  onEditPurchase={onEditPurchase} onPayInvoice={onPayInvoice} onRemoveInvoice={onRemoveInvoice}
+                  onRemovePurchase={onRemovePurchase} onViewChange={onViewChange} payments={invoicePayments} purchases={purchases}
+                  hasPendingPayment={hasPendingPayment(currentInvoice.id)}
+                  planning={<InvoicePlanning key={currentInvoice.id} invoice={currentInvoice} reservation={reservations.get(currentInvoice.id)} disabled={actionsDisabled} onSaved={onPlanSaved} />}
+                  paymentHistory={invoicePayments.length > 0 ? (
+                    <section aria-label="Pagamentos da fatura">
+                      <h3 className="mb-2 text-sm font-semibold">Pagamentos da fatura</h3>
+                      <PaymentsList accounts={accounts} actionsDisabled={actionsDisabled} onRemovePayment={onRemovePayment} payments={invoicePayments} />
+                    </section>
+                  ) : null} />
+              ) : <EmptyState action={<Button disabled={actionsDisabled} onClick={() => onPurchase(card.id)}>Registrar compra</Button>} description="Registre uma compra para criar a primeira fatura deste cartão." icon={<ReceiptText className="h-6 w-6" />} title="Nenhuma fatura" />}
             </div>
           ) : null}
           {activeTab === "purchases" ? <PurchasesList actionsDisabled={actionsDisabled} categories={categories} onEditPurchase={onEditPurchase} onPurchase={() => onPurchase(card.id)} onRemovePurchase={onRemovePurchase} purchases={purchases} /> : null}

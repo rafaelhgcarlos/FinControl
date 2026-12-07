@@ -1,4 +1,4 @@
-import { Pencil, Trash2 } from "lucide-react";
+import { Pencil, Trash2, Undo2 } from "lucide-react";
 import { Button } from "../../../components/Button";
 import { Badge } from "../../../components/Badge";
 import { EmptyState } from "../../../components/EmptyState";
@@ -37,7 +37,20 @@ export function PaymentsList({ accounts, actionsDisabled = false, onRemovePaymen
   if (payments.length === 0) return <EmptyState className="mt-0" description="Os pagamentos aparecerão após a quitação total ou parcial de uma fatura." size="compact" title="Nenhum pagamento registrado" />;
   return <div className="space-y-2">{payments.map((payment) => {
     const account = accounts.find((item) => item.id === payment.accountId);
-    return <div className="flex flex-col gap-3 rounded-md border border-slate-200 p-3 text-sm dark:border-slate-800 sm:flex-row sm:items-center sm:justify-between" key={payment.id}><div><p className="font-medium">{account?.name ?? "Conta"}</p><p className="mt-1 text-xs text-slate-500">{formatDatePtBr(payment.paidAt)}</p></div><div className="flex items-center justify-between gap-2"><span className="font-semibold">{formatCurrencyFromCents(payment.amountInCents)}</span><IconButton aria-label="Remover pagamento" disabled={actionsDisabled} onClick={() => onRemovePayment(payment)}><Trash2 /></IconButton></div></div>;
+    return (
+      <div className="flex flex-col gap-3 rounded-md border border-border p-3 text-sm sm:flex-row sm:items-center sm:justify-between" key={payment.id}>
+        <div>
+          <p className="font-medium">{account?.name ?? "Conta"}</p>
+          <p className="mt-1 text-xs text-muted-foreground">{formatDatePtBr(payment.paidAt)}</p>
+        </div>
+        <div className="flex items-center justify-between gap-2">
+          <span className="font-semibold">{formatCurrencyFromCents(payment.amountInCents)}</span>
+          {payment.reversedAt ? <Badge>Estornado em {formatDatePtBr(payment.reversedAt)}</Badge> : (
+            <IconButton aria-label="Estornar pagamento" disabled={actionsDisabled} onClick={() => onRemovePayment(payment)}><Undo2 /></IconButton>
+          )}
+        </div>
+      </div>
+    );
   })}</div>;
 }
 

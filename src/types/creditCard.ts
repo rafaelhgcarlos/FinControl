@@ -15,6 +15,7 @@ export type CreditCard = UserScopedEntity & {
   dueDay: number;
   color: string;
   status: CreditCardStatus;
+  lastReversedPaymentId?: string;
 };
 
 export type CardPurchase = UserScopedEntity & {
@@ -49,6 +50,13 @@ export type CardInvoice = UserScopedEntity & {
   closingDate: Date;
   dueDate: Date;
   status: InvoiceStatus;
+  paymentPlan?: InvoicePaymentPlan;
+};
+
+export type InvoicePaymentPlan = {
+  incomeTransactionId: string;
+  amountInCents: number;
+  paidInCentsAtPlanning: number;
 };
 
 export type CardPayment = UserScopedEntity & {
@@ -57,4 +65,5 @@ export type CardPayment = UserScopedEntity & {
   accountId: string;
   amountInCents: number;
   paidAt: Date;
+  reversedAt?: Date;
 };

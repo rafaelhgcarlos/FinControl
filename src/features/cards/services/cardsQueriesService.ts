@@ -1,4 +1,4 @@
-import { Timestamp, collection, doc, getDocs, limit, query, where, writeBatch } from "firebase/firestore";
+import { Timestamp, collection, getDocs, limit, orderBy, query, startAfter, where, type Query, type QueryDocumentSnapshot, type QuerySnapshot } from "firebase/firestore";
 import { collections } from "../../../firebase/collections";
 import { firestore } from "../../../firebase/config";
 import type { CardInstallment, CardInvoice, CardPayment, CardPurchase, CreditCard } from "../../../types/creditCard";
@@ -13,34 +13,31 @@ const invoiceConverter = createConverter<CardInvoice>();
 const paymentConverter = createConverter<CardPayment>();
 
 export async function listCards(userId: string) {
-  const snapshot = await getDocs(query(collection(firestore, collections.cards).withConverter(cardConverter), where("userId", "==", userId), limit(100)));
-  return snapshot.docs.map((item) => item.data()).sort((left, right) => left.name.localeCompare(right.name, "pt-BR"));
+  const cards = await listAll(query(collection(firestore, collections.cards).withConverter(cardConverter), where("userId", "==", userId)));
+  return cards.sort((left, right) => left.name.localeCompare(right.name, "pt-BR"));
 }
 
-export async function listInvoices(userId: string) {
-  const snapshot = await getDocs(query(collection(firestore, collections.cardInvoices).withConverter(invoiceConverter), where("userId", "==", userId), limit(100)));
-  const normalizedInvoices = snapshot.docs.map((item) => normalizeInvoice(item.data()));
-  const batch = writeBatch(firestore);
-  let hasStatusUpdates = false;
-  normalizedInvoices.forEach((invoice) => {
-    const storedStatus = snapshot.docs.find((item) => item.id === invoice.id)?.data().status;
-    if (storedStatus && storedStatus !== invoice.status) {
-      batch.update(doc(firestore, collections.cardInvoices, invoice.id), { status: invoice.status, updatedAt: Timestamp.now() });
-      hasStatusUpdates = true;
-    }
-  });
-  if (hasStatusUpdates) await batch.commit();
-  return normalizedInvoices.sort((left, right) => right.dueDate.getTime() - left.dueDate.getTime());
+export async function listInvoices(userId: string, cardId?: string) {
+  const invoices = await listAll(query(collection(firestore, collections.cardInvoices).withConverter(invoiceConverter), ...cardScope(userId, cardId)));
+  return invoices.map((invoice) => normalizeInvoice(invoice)).sort((left, right) => right.dueDate.getTime() - left.dueDate.getTime());
 }
 
-export async function listInstallments(userId: string) {
-  const snapshot = await getDocs(query(collection(firestore, collections.cardInstallments).withConverter(installmentConverter), where("userId", "==", userId), limit(300)));
-  return snapshot.docs.map((item) => item.data()).sort((left, right) => left.dueDate.getTime() - right.dueDate.getTime());
+export async function listInvoicesInPeriod(userId: string, startDate: Date, endDate: Date) {
+  // A agenda usa o índice de vencimento ascendente e a data persistida da fatura.
+  const invoices = await listAll(query(collection(firestore, collections.cardInvoices).withConverter(invoiceConverter),
+    where("userId", "==", userId), where("dueDate", ">=", Timestamp.fromDate(startDate)),
+    where("dueDate", "<", Timestamp.fromMillis(endDate.getTime() + 1)), orderBy("dueDate", "asc")));
+  return invoices.map((invoice) => normalizeInvoice(invoice));
 }
 
-export async function listPurchases(userId: string) {
-  const snapshot = await getDocs(query(collection(firestore, collections.cardPurchases).withConverter(purchaseConverter), where("userId", "==", userId), limit(100)));
-  return snapshot.docs.map((item) => item.data()).sort((left, right) => right.purchaseDate.getTime() - left.purchaseDate.getTime());
+export async function listInstallments(userId: string, cardId?: string) {
+  const installments = await listAll(query(collection(firestore, collections.cardInstallments).withConverter(installmentConverter), ...cardScope(userId, cardId)));
+  return installments.sort((left, right) => left.dueDate.getTime() - right.dueDate.getTime());
+}
+
+export async function listPurchases(userId: string, cardId?: string) {
+  const purchases = await listAll(query(collection(firestore, collections.cardPurchases).withConverter(purchaseConverter), ...cardScope(userId, cardId)));
+  return purchases.sort((left, right) => right.purchaseDate.getTime() - left.purchaseDate.getTime());
 }
 
 export function listPurchasesInPeriod(userId: string, startDate: Date, endDate: Date, source?: PeriodEventSource) {
@@ -48,12 +45,29 @@ export function listPurchasesInPeriod(userId: string, startDate: Date, endDate: 
     userId, "purchaseDate", startDate, endDate, source);
 }
 
-export function listCardPaymentsInPeriod(userId: string, startDate: Date, endDate: Date, source?: PeriodEventSource) {
-  return listUserEventsInPeriod(collection(firestore, collections.cardPayments).withConverter(paymentConverter),
+export async function listCardPaymentsInPeriod(userId: string, startDate: Date, endDate: Date, source?: PeriodEventSource) {
+  const payments = await listUserEventsInPeriod(collection(firestore, collections.cardPayments).withConverter(paymentConverter),
     userId, "paidAt", startDate, endDate, source);
+  return payments.filter((payment) => !payment.reversedAt);
 }
 
-export async function listCardPayments(userId: string) {
-  const snapshot = await getDocs(query(collection(firestore, collections.cardPayments).withConverter(paymentConverter), where("userId", "==", userId), limit(200)));
-  return snapshot.docs.map((item) => item.data()).sort((left, right) => right.paidAt.getTime() - left.paidAt.getTime());
+export async function listCardPayments(userId: string, cardId?: string) {
+  const payments = await listAll(query(collection(firestore, collections.cardPayments).withConverter(paymentConverter), ...cardScope(userId, cardId)));
+  return payments.sort((left, right) => right.paidAt.getTime() - left.paidAt.getTime());
+}
+
+function cardScope(userId: string, cardId?: string) {
+  return [where("userId", "==", userId), ...(cardId ? [where("cardId", "==", cardId)] : [])];
+}
+
+async function listAll<T>(base: Query<T>) {
+  const pageSize = 100;
+  const items: T[] = [];
+  let cursor: QueryDocumentSnapshot<T> | undefined;
+  do {
+    const page: QuerySnapshot<T> = await getDocs(query(base, ...(cursor ? [startAfter(cursor)] : []), limit(pageSize)));
+    items.push(...page.docs.map((snapshot) => snapshot.data()));
+    cursor = page.size === pageSize ? page.docs.at(-1) : undefined;
+  } while (cursor);
+  return items;
 }

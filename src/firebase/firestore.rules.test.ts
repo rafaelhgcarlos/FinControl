@@ -28,6 +28,8 @@ import { changeTransactionStatus, createTransaction, deleteTransaction, updateTr
 import { buildRecurringOccurrenceId, processDueRecurringTransactions } from "../services/recurringTransactionsService";
 import { transactionSituation } from "../business/transactionLifecycle";
 import { rebuildMonthlySummaries } from "../services/monthlySummariesService";
+import { calculateAccountBalance } from "../services/accountsService";
+import { confirmLegacyReview, loadLegacyReview, prepareLegacyReview, previewLegacyReview } from "../services/legacyReviewService";
 import type { Account } from "../types/account";
 import type { Category } from "../types/category";
 import type { CreditCard } from "../types/creditCard";
@@ -218,6 +220,72 @@ describe("ciclo de vida dos lançamentos", () => {
     expect(await changeTransactionStatus(userA, "legacy", "confirm", may)).toBe(false);
     expect(await balance(db)).toBe(46710);
   });
+
+  it("revisa adiantamento e despesa legados, retomando após uma aplicação parcial", async () => {
+    const date = Timestamp.fromDate(new Date("2099-05-12T12:00:00-03:00"));
+    const income = {
+      ...transactionData(), date, type: "INCOME", categoryId: "category-income", amountInCents: 60000,
+      recurringTransactionId: "recurring-advance", occurrenceKey: "2099-05-12", description: "Adiantamento",
+    };
+    const expense = { ...transactionData(), date, accountId: "account-reserve", amountInCents: 10000 };
+    const settled = { ...transactionData(), date, status: "SETTLED", plannedDate: date, effectiveDate: date, amountInCents: 5000 };
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      const seed = context.firestore() as unknown as Firestore;
+      await Promise.all([
+        setDoc(doc(seed, "transactions", "a-advance"), income),
+        setDoc(doc(seed, "transactions", "b-expense"), expense),
+        setDoc(doc(seed, "transactions", "settled"), settled),
+        updateDoc(doc(seed, "accounts", "account-a"), { initialBalanceInCents: 95000, currentBalanceInCents: 150000 }),
+        updateDoc(doc(seed, "accounts", "account-reserve"), { initialBalanceInCents: 30000, currentBalanceInCents: 20000 }),
+        setDoc(doc(seed, "monthlySummaries", `${userA}_2099-05`), {
+          userId: userA, monthKey: "2099-05", createdAt: now, updatedAt: now,
+          incomeInCents: 0, expenseInCents: 10000, transactionCount: 1, categorySpending: { "category-a": 10000 },
+        }),
+      ]);
+    });
+
+    const data = await loadLegacyReview(userA);
+    expect(data.candidates.map(({ id }) => id)).toEqual(["a-advance", "b-expense"]);
+    const keep = new Set<string>();
+    const kept = await confirmLegacyReview(userA, prepareLegacyReview(previewLegacyReview(data, keep), keep));
+    expect(kept.accounts.find(({ id }) => id === "account-a")).toMatchObject({ before: 150000, after: 150000 });
+    expect((await getDoc(doc(db, "transactions", "a-advance"))).data()?.status).toBeUndefined();
+
+    const selected = new Set(["a-advance", "b-expense"]);
+    const preview = previewLegacyReview(data, selected);
+    expect(preview.map(({ projectedBalance }) => projectedBalance)).toEqual([90000, 30000]);
+    const review = prepareLegacyReview(preview, selected);
+
+    const reserve = doc(db, "accounts", "account-reserve");
+    const reserveData = (await getDoc(reserve)).data();
+    if (!reserveData) throw new Error("Conta de teste ausente.");
+    await deleteDoc(reserve);
+    await expect(confirmLegacyReview(userA, review)).rejects.toThrow();
+    expect(await balance(db)).toBe(90000);
+    expect((await getDoc(doc(db, "transactions", "b-expense"))).data()?.status).toBeUndefined();
+    await setDoc(reserve, reserveData);
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const result = await confirmLegacyReview(userA, JSON.parse(JSON.stringify(review)));
+      expect(result.conflicts).toEqual([]);
+      expect(result.accounts.map(({ after }) => after)).toEqual([90000, 30000]);
+    }
+    expect((await getDoc(doc(db, "transactions", "a-advance"))).data()).toMatchObject({
+      ...income, status: "PLANNED", plannedDate: date, effectiveDate: null, updatedAt: expect.any(Timestamp),
+    });
+    expect(await summary(db, "2099-05")).toMatchObject({
+      incomeInCents: 0, expenseInCents: 5000, transactionCount: 1, categorySpending: { "category-a": 5000 },
+    });
+    expect((await loadLegacyReview(userA)).candidates).toEqual([]);
+    for (const account of data.accounts) {
+      const movements: Parameters<typeof calculateAccountBalance>[1] = [
+        ...data.candidates.map((item) => ({ ...item, status: "PLANNED" as const })), {
+        ...settled, type: "EXPENSE", status: "SETTLED", date: date.toDate(), effectiveDate: date.toDate(), plannedDate: date.toDate(),
+        id: "settled", createdAt: now.toDate(), updatedAt: now.toDate(),
+      }];
+      expect(await balance(db, account.id)).toBe(calculateAccountBalance(account, movements));
+    }
+  }, 20000);
 
   it("rejeita estados e combinações de datas inválidas e isola o documento", async () => {
     const planned = { ...transactionData(), status: "PLANNED", plannedDate: now, effectiveDate: null };

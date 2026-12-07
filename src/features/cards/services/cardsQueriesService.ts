@@ -1,4 +1,4 @@
-import { Timestamp, collection, doc, getDocs, limit, orderBy, query, startAfter, where, writeBatch, type QueryDocumentSnapshot, type QuerySnapshot } from "firebase/firestore";
+import { Timestamp, collection, doc, getDocs, getDocsFromServer, limit, orderBy, query, startAfter, where, writeBatch, type QueryDocumentSnapshot, type QuerySnapshot } from "firebase/firestore";
 import { collections } from "../../../firebase/collections";
 import { firestore } from "../../../firebase/config";
 import type { CardInstallment, CardInvoice, CardPayment, CardPurchase, CreditCard } from "../../../types/creditCard";
@@ -42,7 +42,7 @@ export async function listPurchases(userId: string) {
   return snapshot.docs.map((item) => item.data()).sort((left, right) => right.purchaseDate.getTime() - left.purchaseDate.getTime());
 }
 
-export async function listPurchasesInPeriod(userId: string, startDate: Date, endDate: Date) {
+export async function listPurchasesInPeriod(userId: string, startDate: Date, endDate: Date, source: "default" | "server" = "default") {
   const purchases: CardPurchase[] = [];
   const purchaseRef = collection(firestore, collections.cardPurchases).withConverter(purchaseConverter);
   const dateRange = [
@@ -52,9 +52,10 @@ export async function listPurchasesInPeriod(userId: string, startDate: Date, end
     orderBy("purchaseDate", "desc"),
   ];
   const pageSize = 250;
+  const read = source === "server" ? getDocsFromServer : getDocs;
   let cursor: QueryDocumentSnapshot<CardPurchase> | undefined;
   do {
-    const page: QuerySnapshot<CardPurchase> = await getDocs(query(purchaseRef, ...dateRange, ...(cursor ? [startAfter(cursor)] : []), limit(pageSize)));
+    const page: QuerySnapshot<CardPurchase> = await read(query(purchaseRef, ...dateRange, ...(cursor ? [startAfter(cursor)] : []), limit(pageSize)));
     purchases.push(...page.docs.map((item) => item.data()));
     cursor = page.size === pageSize ? page.docs.at(-1) : undefined;
   } while (cursor);

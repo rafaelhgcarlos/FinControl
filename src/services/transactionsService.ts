@@ -225,10 +225,11 @@ export async function applyTransactionEffects(
   userId: string,
   previous: Transaction | undefined,
   next: TransactionValues | undefined,
+  ensureSummaryVersion = false,
 ) {
   const reverse = previous && transactionStatus(previous) === "SETTLED" ? previous : undefined;
   const apply = next?.status === "SETTLED" ? { ...next, effectiveDate: next.date } : undefined;
-  const summaries = await readMonthlySummaryAdjustments(dbTransaction, db, userId, reverse, apply);
+  const summaries = await readMonthlySummaryAdjustments(dbTransaction, db, userId, reverse, apply, ensureSummaryVersion);
   await applyBalanceDeltas(dbTransaction, db, [
     ...(reverse ? reverseBalanceDeltas(reverse) : []),
     ...(apply ? balanceDeltas(apply) : []),

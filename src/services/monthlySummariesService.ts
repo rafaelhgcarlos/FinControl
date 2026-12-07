@@ -1,4 +1,4 @@
-import { Timestamp, collection, doc, getDocs, increment, limit, orderBy, query, runTransaction, startAfter, where, type DocumentSnapshot, type Firestore, type QuerySnapshot, type Transaction as FirestoreTransaction } from "firebase/firestore";
+import { Timestamp, collection, doc, getDocs, getDocsFromServer, increment, limit, orderBy, query, runTransaction, startAfter, where, type DocumentSnapshot, type Firestore, type QuerySnapshot, type Transaction as FirestoreTransaction } from "firebase/firestore";
 import { transactionStatus } from "../business/transactionLifecycle";
 import { collections } from "../firebase/collections";
 import { firestore } from "../firebase/config";
@@ -53,6 +53,7 @@ export async function readMonthlySummaryAdjustments(
   userId: string,
   previous?: Transaction,
   next?: SummaryMovement,
+  ensureSummaryVersion = false,
 ) {
   const reverse = previous && monthlySummaryDelta(previous, -1);
   const apply = next && monthlySummaryDelta(next);
@@ -71,7 +72,8 @@ export async function readMonthlySummaryAdjustments(
     const recorded = current && reverse && current.transactionCount > 0
       && totals.incomeInCents + reverse.incomeInCents >= 0 && totals.expenseInCents + reverse.expenseInCents >= 0;
     const deltas = [recorded ? reverse : undefined, apply].filter((delta): delta is ReturnType<typeof monthlySummaryDelta> => delta?.monthKey === key);
-    if (deltas.length === 0) return null;
+    // Uma revisão invalida reconstruções concorrentes mesmo se o legado só tiver afetado o saldo.
+    if (deltas.length === 0 && !ensureSummaryVersion) return null;
     for (const delta of deltas) {
       totals.incomeInCents += delta.incomeInCents;
       totals.expenseInCents += delta.expenseInCents;
@@ -113,7 +115,7 @@ export async function rebuildMonthlySummaries(userId: string, startDate: Date, e
       const current = (await transaction.get(ref)).data();
       const [movements, purchases] = await Promise.all([
         listAllTransactionsForSummary(userId, monthStart, monthEnd),
-        listPurchasesInPeriod(userId, monthStart, monthEnd),
+        listPurchasesInPeriod(userId, monthStart, monthEnd, "server"),
       ]);
       const settled = movements.filter((item) => transactionStatus(item) === "SETTLED");
       const entries = [
@@ -146,7 +148,7 @@ async function listAllTransactionsForSummary(userId: string, startDate: Date, en
   let cursor: DocumentSnapshot | null = null;
   let hasMore = true;
   while (hasMore) {
-    const snapshot: QuerySnapshot<Transaction> = await getDocs(query(
+    const snapshot: QuerySnapshot<Transaction> = await getDocsFromServer(query(
       collection(firestore, collections.transactions).withConverter(transactionConverter),
       where("userId", "==", userId),
       where("date", ">=", Timestamp.fromDate(startDate)),

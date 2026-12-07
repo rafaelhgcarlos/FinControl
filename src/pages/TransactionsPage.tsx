@@ -10,6 +10,7 @@ import { EmptyState } from "../components/EmptyState";
 import { FormField } from "../components/FormField";
 import { Input } from "../components/Input";
 import { Modal } from "../components/Modal";
+import { LegacyReviewDialog } from "../components/LegacyReviewDialog";
 import { PageHeader } from "../components/PageHeader";
 import { Select } from "../components/Select";
 import { Table } from "../components/Table";
@@ -65,6 +66,7 @@ export function TransactionsPage() {
   const [form, setForm] = useState<TransactionInput>(() => createInitialForm(requestedTransactionType(searchParams.get("type"))));
   const [editing, setEditing] = useState<Transaction | null>(null);
   const [isOpen, setIsOpen] = useState(false);
+  const [reviewOpen, setReviewOpen] = useState(false);
   const [supportReady, setSupportReady] = useState(false);
   const [loading, setLoading] = useState(true);
   const formState = useFormState(form, isOpen, isActionPending("transaction:save"));
@@ -218,7 +220,15 @@ export function TransactionsPage() {
 
   return (
     <>
-      <PageHeader title="Transações" description="Registre receitas, despesas e transferências sem carregar todo o histórico." action={<Button disabled={!supportReady || isActionPending()} onClick={openCreate}><Plus className="h-4 w-4" aria-hidden="true" />Novo lançamento</Button>} />
+      <PageHeader title="Transações" description="Registre receitas, despesas e transferências sem carregar todo o histórico." action={
+        <>
+          <Button variant="secondary" onClick={() => setReviewOpen(true)}>Revisar lançamentos futuros antigos</Button>
+          <Button disabled={!supportReady || isActionPending()} onClick={openCreate}><Plus className="h-4 w-4" aria-hidden="true" />Novo lançamento</Button>
+        </>
+      } />
+      {reviewOpen && user ? <LegacyReviewDialog key={user.uid} userId={user.uid} onClose={() => setReviewOpen(false)} onConfirmed={() => {
+        void Promise.all([loadSupportData(), loadTransactions("reset")]).catch(() => toast.error("Atualize a página para recarregar o histórico."));
+      }} /> : null}
       <Card className="mb-4">
         <div className="grid gap-3 md:grid-cols-4 xl:grid-cols-7">
           <FormField id="filter-start" label="Inicio"><Input id="filter-start" type="date" value={filters.startDate ? toSaoPauloDateKey(filters.startDate) : ""} onChange={(event) => setFilters({ ...filters, startDate: event.target.value ? new Date(`${event.target.value}T00:00:00-03:00`) : undefined })} /></FormField>
